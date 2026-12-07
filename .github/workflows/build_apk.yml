@@ -28,11 +28,14 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Ensure Android project files exist
+        run: |
+          if [ ! -d "android" ]; then
+            flutter create . --platforms=android --org com.payvex.loan
+          fi
+
       - name: Install dependencies
         run: flutter pub get
-
-      - name: Generate app launcher icons
-        run: dart run flutter_launcher_icons
 
       - name: Build release APK
         run: flutter build apk --release
