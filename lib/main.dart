@@ -651,8 +651,8 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                               ),
                               decoration: BoxDecoration(
                                 color: isApproved
-                                    ? kGreen.withValues(alpha: 0.22)
-                                    : Colors.white.withValues(alpha: 0.14),
+                                    ? kGreen.withOpacity(0.22)
+                                    : Colors.white.withOpacity(0.14),
                                 borderRadius: BorderRadius.circular(20),
                               ),
                               child: Text(
