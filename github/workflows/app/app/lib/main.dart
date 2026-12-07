@@ -1,8 +1,12 @@
+import 'dart:convert';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const PayvexLoanApp());
 }
 
@@ -11,6 +15,19 @@ const Color kNavyLight = Color(0xFF172A45);
 const Color kGreen = Color(0xFF00C853);
 const Color kBgLight = Color(0xFFF4F6F9);
 const Color kBorderGray = Color(0xFFD0D7DE);
+
+const String kStorageAppsKey = 'payvex_loan_applications_v1';
+const String kStorageUserKey = 'payvex_current_user_v1';
+
+String digitsOnly(String input) => input.replaceAll(RegExp(r'\D'), '');
+
+String canonicalPhone(String input) {
+  final d = digitsOnly(input);
+  if (d.length >= 9) {
+    return d.substring(d.length - 9);
+  }
+  return d;
+}
 
 enum ApprovalStatus {
   unverifiedPending,
@@ -29,6 +46,23 @@ class UserAccount {
     required this.phoneNumber,
     this.status = ApprovalStatus.unverifiedPending,
   });
+
+  Map<String, dynamic> toJson() => {
+        'fullName': fullName,
+        'phoneNumber': phoneNumber,
+        'status': status.name,
+      };
+
+  factory UserAccount.fromJson(Map<String, dynamic> json) {
+    return UserAccount(
+      fullName: json['fullName'] as String? ?? '',
+      phoneNumber: json['phoneNumber'] as String? ?? '',
+      status: ApprovalStatus.values.firstWhere(
+        (e) => e.name == json['status'],
+        orElse: () => ApprovalStatus.unverifiedPending,
+      ),
+    );
+  }
 }
 
 class LoanApplicationRecord {
@@ -110,6 +144,115 @@ class LoanApplicationRecord {
     required this.pinCode,
     this.status = ApprovalStatus.submittedPendingReview,
   });
+
+  Map<String, dynamic> toJson() => {
+        'applicationId': applicationId,
+        'accountName': accountName,
+        'accountPhone': accountPhone,
+        'fullName': fullName,
+        'dateOfBirth': dateOfBirth,
+        'gender': gender,
+        'phoneNumber': phoneNumber,
+        'email': email,
+        'country': country,
+        'city': city,
+        'postalCode': postalCode,
+        'employmentStatus': employmentStatus,
+        'employerOrBusiness': employerOrBusiness,
+        'monthlyIncome': monthlyIncome,
+        'emergencyContactName': emergencyContactName,
+        'emergencyContactPhone': emergencyContactPhone,
+        'relationship': relationship,
+        'loanAmountUsd': loanAmountUsd,
+        'durationDays': durationDays,
+        'loanPurpose': loanPurpose,
+        'bankCountry': bankCountry,
+        'bankName': bankName,
+        'accountHolderName': accountHolderName,
+        'accountNumberOrIban': accountNumberOrIban,
+        'swiftOrRouting': swiftOrRouting,
+        'idType': idType,
+        'frontIdFileName': frontIdFileName,
+        'backIdFileName': backIdFileName,
+        'selfieFileName': selfieFileName,
+        'agreementAccepted': agreementAccepted,
+        'pinCode': pinCode,
+        'status': status.name,
+      };
+
+  factory LoanApplicationRecord.fromJson(Map<String, dynamic> json) {
+    return LoanApplicationRecord(
+      applicationId: json['applicationId'] as String? ?? '',
+      accountName: json['accountName'] as String? ?? '',
+      accountPhone: json['accountPhone'] as String? ?? '',
+      fullName: json['fullName'] as String? ?? '',
+      dateOfBirth: json['dateOfBirth'] as String? ?? '',
+      gender: json['gender'] as String? ?? '',
+      phoneNumber: json['phoneNumber'] as String? ?? '',
+      email: json['email'] as String? ?? '',
+      country: json['country'] as String? ?? '',
+      city: json['city'] as String? ?? '',
+      postalCode: json['postalCode'] as String? ?? '',
+      employmentStatus: json['employmentStatus'] as String? ?? '',
+      employerOrBusiness: json['employerOrBusiness'] as String? ?? '',
+      monthlyIncome: json['monthlyIncome'] as String? ?? '',
+      emergencyContactName: json['emergencyContactName'] as String? ?? '',
+      emergencyContactPhone: json['emergencyContactPhone'] as String? ?? '',
+      relationship: json['relationship'] as String? ?? '',
+      loanAmountUsd: (json['loanAmountUsd'] as num?)?.toDouble() ?? 0,
+      durationDays: (json['durationDays'] as num?)?.toInt() ?? 30,
+      loanPurpose: json['loanPurpose'] as String? ?? '',
+      bankCountry: json['bankCountry'] as String? ?? '',
+      bankName: json['bankName'] as String? ?? '',
+      accountHolderName: json['accountHolderName'] as String? ?? '',
+      accountNumberOrIban: json['accountNumberOrIban'] as String? ?? '',
+      swiftOrRouting: json['swiftOrRouting'] as String? ?? '',
+      idType: json['idType'] as String? ?? '',
+      frontIdFileName: json['frontIdFileName'] as String? ?? '',
+      backIdFileName: json['backIdFileName'] as String? ?? '',
+      selfieFileName: json['selfieFileName'] as String? ?? '',
+      agreementAccepted: json['agreementAccepted'] as bool? ?? false,
+      pinCode: json['pinCode'] as String? ?? '',
+      status: ApprovalStatus.values.firstWhere(
+        (e) => e.name == json['status'],
+        orElse: () => ApprovalStatus.submittedPendingReview,
+      ),
+    );
+  }
+}
+
+class LoanStore {
+  static Future<List<LoanApplicationRecord>> loadApplications() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(kStorageAppsKey);
+    if (raw == null || raw.isEmpty) return [];
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map((item) => LoanApplicationRecord.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  static Future<void> saveApplications(List<LoanApplicationRecord> apps) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(apps.map((e) => e.toJson()).toList());
+    await prefs.setString(kStorageAppsKey, encoded);
+  }
+
+  static Future<UserAccount?> loadUser() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(kStorageUserKey);
+    if (raw == null || raw.isEmpty) return null;
+    return UserAccount.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+  }
+
+  static Future<void> saveUser(UserAccount? user) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (user == null) {
+      await prefs.remove(kStorageUserKey);
+    } else {
+      await prefs.setString(kStorageUserKey, jsonEncode(user.toJson()));
+    }
+  }
 }
 
 String statusLabel(ApprovalStatus status) {
@@ -122,6 +265,19 @@ String statusLabel(ApprovalStatus status) {
       return 'Approved';
     case ApprovalStatus.rejected:
       return 'Rejected';
+  }
+}
+
+Color statusColor(ApprovalStatus status) {
+  switch (status) {
+    case ApprovalStatus.approved:
+      return kGreen;
+    case ApprovalStatus.rejected:
+      return Colors.red;
+    case ApprovalStatus.submittedPendingReview:
+      return Colors.amber.shade800;
+    case ApprovalStatus.unverifiedPending:
+      return Colors.white;
   }
 }
 
@@ -159,50 +315,130 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
 
-  final List<LoanApplicationRecord> _applications = [];
+  List<LoanApplicationRecord> _applications = [];
+  UserAccount? _savedUser;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _initState();
+  }
+
+  Future<void> _initState() async {
+    final apps = await LoanStore.loadApplications();
+    final user = await LoanStore.loadUser();
+    if (!mounted) return;
+    setState(() {
+      _applications = apps;
+      _savedUser = user;
+      if (user != null) {
+        _nameController.text = user.fullName;
+        _phoneController.text = user.phoneNumber;
+      }
+      _loading = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _phoneController.dispose();
+    super.dispose();
+  }
 
   bool get _canCreateUserAccount =>
       _nameController.text.trim().isNotEmpty &&
-      _phoneController.text.trim().length >= 7;
+      digitsOnly(_phoneController.text).length >= 7;
 
-  void _openUserHome() {
+  Future<void> _persistAll() async {
+    await LoanStore.saveApplications(_applications);
+    await LoanStore.saveUser(_savedUser);
+  }
+
+  Future<void> _openUserHome() async {
     if (!_canCreateUserAccount) return;
+    final phone = _phoneController.text.trim();
+    final name = _nameController.text.trim();
+
+    final existingApps = _applications
+        .where((a) => canonicalPhone(a.accountPhone) == canonicalPhone(phone))
+        .toList();
+
+    final initialStatus = existingApps.isNotEmpty
+        ? existingApps.last.status
+        : ApprovalStatus.unverifiedPending;
+
     final user = UserAccount(
-      fullName: _nameController.text.trim(),
-      phoneNumber: _phoneController.text.trim(),
-      status: ApprovalStatus.unverifiedPending,
+      fullName: name,
+      phoneNumber: phone,
+      status: initialStatus,
     );
-    Navigator.push(
+
+    setState(() => _savedUser = user);
+    await _persistAll();
+    if (!mounted) return;
+
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => UserDashboardScreen(
           user: user,
           applications: _applications,
-          onApplicationSubmitted: (record) {
+          onApplicationSubmitted: (record) async {
             setState(() {
               _applications.add(record);
               user.status = ApprovalStatus.submittedPendingReview;
+              _savedUser = user;
             });
+            await _persistAll();
+          },
+          onLogout: () async {
+            setState(() => _savedUser = null);
+            await LoanStore.saveUser(null);
           },
         ),
       ),
-    ).then((_) => setState(() {}));
+    );
+    await _initState();
   }
 
-  void _openAdminLogin() {
-    Navigator.push(
+  Future<void> _openAdminLogin() async {
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => AdminLoginScreen(
           applications: _applications,
-          onDecisionChanged: () => setState(() {}),
+          onDecisionChanged: () async {
+            if (_savedUser != null) {
+              final matching = _applications
+                  .where(
+                    (a) =>
+                        canonicalPhone(a.accountPhone) ==
+                        canonicalPhone(_savedUser!.phoneNumber),
+                  )
+                  .toList();
+              if (matching.isNotEmpty) {
+                _savedUser!.status = matching.last.status;
+              }
+            }
+            if (mounted) setState(() {});
+            await _persistAll();
+          },
         ),
       ),
-    ).then((_) => setState(() {}));
+    );
+    await _initState();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator(color: kNavy)),
+      );
+    }
+
     return Scaffold(
       appBar: const PayvexHeader(
         title: 'PAYVEX LOAN',
@@ -245,6 +481,7 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
                   const SizedBox(height: 6),
                   TextField(
                     controller: _nameController,
+                    textInputAction: TextInputAction.next,
                     onChanged: (_) => setState(() {}),
                     decoration: payvexInputDecoration('Enter your full name'),
                   ),
@@ -257,6 +494,7 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
                   TextField(
                     controller: _phoneController,
                     keyboardType: TextInputType.phone,
+                    textInputAction: TextInputAction.done,
                     onChanged: (_) => setState(() {}),
                     decoration: payvexInputDecoration('e.g. +254 712 345 678'),
                   ),
@@ -312,13 +550,15 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
 class UserDashboardScreen extends StatefulWidget {
   final UserAccount user;
   final List<LoanApplicationRecord> applications;
-  final ValueChanged<LoanApplicationRecord> onApplicationSubmitted;
+  final Future<void> Function(LoanApplicationRecord) onApplicationSubmitted;
+  final Future<void> Function() onLogout;
 
   const UserDashboardScreen({
     super.key,
     required this.user,
     required this.applications,
     required this.onApplicationSubmitted,
+    required this.onLogout,
   });
 
   @override
@@ -330,7 +570,11 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
 
   ApprovalStatus get _effectiveStatus {
     final matching = widget.applications
-        .where((a) => a.accountPhone == widget.user.phoneNumber)
+        .where(
+          (a) =>
+              canonicalPhone(a.accountPhone) ==
+              canonicalPhone(widget.user.phoneNumber),
+        )
         .toList();
     if (matching.isNotEmpty) {
       return matching.last.status;
@@ -343,7 +587,11 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
     final status = _effectiveStatus;
     final isApproved = status == ApprovalStatus.approved;
     final userApps = widget.applications
-        .where((a) => a.accountPhone == widget.user.phoneNumber)
+        .where(
+          (a) =>
+              canonicalPhone(a.accountPhone) ==
+              canonicalPhone(widget.user.phoneNumber),
+        )
         .toList();
 
     return Scaffold(
@@ -385,13 +633,17 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              widget.user.fullName,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w600,
+                            Expanded(
+                              child: Text(
+                                widget.user.fullName,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                            const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10,
@@ -399,14 +651,14 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                               ),
                               decoration: BoxDecoration(
                                 color: isApproved
-                                    ? kGreen.withValues(alpha: 0.2)
+                                    ? kGreen.withValues(alpha: 0.22)
                                     : Colors.white.withValues(alpha: 0.14),
                                 borderRadius: BorderRadius.circular(20),
                               ),
                               child: Text(
                                 statusLabel(status),
                                 style: TextStyle(
-                                  color: isApproved ? kGreen : Colors.white,
+                                  color: statusColor(status),
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -437,9 +689,9 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           MaterialPageRoute(
                             builder: (_) => LoanWizardScreen(
                               user: widget.user,
-                              onSubmit: (record) {
-                                widget.onApplicationSubmitted(record);
-                                setState(() {});
+                              onSubmit: (record) async {
+                                await widget.onApplicationSubmitted(record);
+                                if (mounted) setState(() {});
                               },
                             ),
                           ),
@@ -466,48 +718,85 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
               ),
             )
           : _navIndex == 1
-              ? ListView.builder(
+              ? userApps.isEmpty
+                  ? const Center(child: Text('No loan applications submitted yet.'))
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(16),
+                      itemCount: userApps.length,
+                      itemBuilder: (context, idx) {
+                        final item = userApps[idx];
+                        return Card(
+                          color: Colors.white,
+                          margin: const EdgeInsets.only(bottom: 12),
+                          child: ListTile(
+                            title: Text(
+                              '${item.applicationId} • \$${item.loanAmountUsd.toStringAsFixed(2)}',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            subtitle: Text(
+                              'Bank: ${item.bankName} • ${item.durationDays} days',
+                            ),
+                            trailing: Text(
+                              statusLabel(item.status),
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: statusColor(item.status) == Colors.white
+                                    ? kNavy
+                                    : statusColor(item.status),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    )
+              : Padding(
                   padding: const EdgeInsets.all(16),
-                  itemCount: userApps.length,
-                  itemBuilder: (context, idx) {
-                    final item = userApps[idx];
-                    return Card(
-                      color: Colors.white,
-                      margin: const EdgeInsets.only(bottom: 12),
-                      child: ListTile(
-                        title: Text(
-                          '${item.applicationId} • \$${item.loanAmountUsd.toStringAsFixed(2)}',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        subtitle: Text('Bank: ${item.bankName}'),
-                        trailing: Text(
-                          statusLabel(item.status),
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: item.status == ApprovalStatus.approved
-                                ? kGreen
-                                : kNavy,
+                  child: Column(
+                    children: [
+                      Card(
+                        color: Colors.white,
+                        child: ListTile(
+                          title: Text(
+                            widget.user.fullName,
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          subtitle: Text(widget.user.phoneNumber),
+                          trailing: Text(
+                            statusLabel(status),
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: isApproved ? kGreen : Colors.black54,
+                            ),
                           ),
                         ),
                       ),
-                    );
-                  },
-                )
-              : Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Card(
-                    color: Colors.white,
-                    child: ListTile(
-                      title: Text(widget.user.fullName),
-                      subtitle: Text(widget.user.phoneNumber),
-                      trailing: Text(
-                        statusLabel(status),
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: isApproved ? kGreen : Colors.black54,
+                      const SizedBox(height: 16),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 46,
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            await widget.onLogout();
+                            if (!context.mounted) return;
+                            Navigator.pop(context);
+                          },
+                          icon: const Icon(Icons.logout, color: Colors.red),
+                          label: const Text(
+                            'Switch / Clear Account',
+                            style: TextStyle(
+                              color: Colors.red,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: Colors.red),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
       bottomNavigationBar: BottomNavigationBar(
@@ -526,7 +815,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
 
 class LoanWizardScreen extends StatefulWidget {
   final UserAccount user;
-  final ValueChanged<LoanApplicationRecord> onSubmit;
+  final Future<void> Function(LoanApplicationRecord) onSubmit;
 
   const LoanWizardScreen({
     super.key,
@@ -540,6 +829,7 @@ class LoanWizardScreen extends StatefulWidget {
 
 class _LoanWizardScreenState extends State<LoanWizardScreen> {
   int _step = 0; // 0..4 => Page 1..Page 5
+  bool _submitting = false;
 
   // Page 1 controllers
   late final TextEditingController _fullNameCtrl =
@@ -581,12 +871,46 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   bool _agreementAccepted = false;
   final TextEditingController _pinCtrl = TextEditingController();
 
+  @override
+  void dispose() {
+    _fullNameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _dobCtrl.dispose();
+    _emailCtrl.dispose();
+    _countryCtrl.dispose();
+    _cityCtrl.dispose();
+    _postalCtrl.dispose();
+    _employerCtrl.dispose();
+    _incomeCtrl.dispose();
+    _emergencyNameCtrl.dispose();
+    _emergencyPhoneCtrl.dispose();
+    _relationshipCtrl.dispose();
+    _purposeCtrl.dispose();
+    _bankCountryCtrl.dispose();
+    _bankNameCtrl.dispose();
+    _holderNameCtrl.dispose();
+    _accountNumberCtrl.dispose();
+    _swiftRoutingCtrl.dispose();
+    _pinCtrl.dispose();
+    super.dispose();
+  }
+
+  bool get _validDob {
+    final re = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+    return re.hasMatch(_dobCtrl.text.trim());
+  }
+
+  bool get _validEmail {
+    final email = _emailCtrl.text.trim();
+    return email.contains('@') && email.contains('.');
+  }
+
   bool get _page1Valid =>
       _fullNameCtrl.text.trim().isNotEmpty &&
-      _dobCtrl.text.trim().isNotEmpty &&
+      _validDob &&
       _gender != null &&
-      _phoneCtrl.text.trim().length >= 7 &&
-      _emailCtrl.text.trim().contains('@') &&
+      digitsOnly(_phoneCtrl.text).length >= 7 &&
+      _validEmail &&
       _countryCtrl.text.trim().isNotEmpty &&
       _cityCtrl.text.trim().isNotEmpty &&
       _postalCtrl.text.trim().isNotEmpty;
@@ -594,9 +918,9 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   bool get _page2Valid =>
       _employmentStatus != null &&
       _employerCtrl.text.trim().isNotEmpty &&
-      _incomeCtrl.text.trim().isNotEmpty &&
+      (double.tryParse(_incomeCtrl.text.trim()) ?? 0) > 0 &&
       _emergencyNameCtrl.text.trim().isNotEmpty &&
-      _emergencyPhoneCtrl.text.trim().length >= 7 &&
+      digitsOnly(_emergencyPhoneCtrl.text).length >= 7 &&
       _relationshipCtrl.text.trim().isNotEmpty;
 
   bool get _page3Valid =>
@@ -616,6 +940,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
       _selfieName != null;
 
   bool get _page5Valid =>
+      !_submitting &&
       _agreementAccepted &&
       _pinCtrl.text.length == 4 &&
       int.tryParse(_pinCtrl.text) != null;
@@ -642,8 +967,10 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
     }
   }
 
-  void _submitApplication() {
+  Future<void> _submitApplication() async {
     if (!_page5Valid) return;
+    setState(() => _submitting = true);
+
     final record = LoanApplicationRecord(
       applicationId: 'PVX-${DateTime.now().millisecondsSinceEpoch}',
       accountName: widget.user.fullName,
@@ -678,7 +1005,12 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
       pinCode: _pinCtrl.text,
       status: ApprovalStatus.submittedPendingReview,
     );
-    widget.onSubmit(record);
+
+    await widget.onSubmit(record);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Application submitted for review.')),
+    );
     Navigator.pop(context);
   }
 
@@ -734,9 +1066,10 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               decoration: payvexInputDecoration('Enter full name'),
             ),
             const SizedBox(height: 12),
-            _fieldLabel('Date of Birth'),
+            _fieldLabel('Date of Birth (YYYY-MM-DD)'),
             TextField(
               controller: _dobCtrl,
+              keyboardType: TextInputType.datetime,
               onChanged: (_) => setState(() {}),
               decoration: payvexInputDecoration('YYYY-MM-DD'),
             ),
@@ -1084,10 +1417,16 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
             foregroundColor: Colors.white,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
-          child: const Text(
-            'Submit Application',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-          ),
+          child: _submitting
+              ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                )
+              : const Text(
+                  'Submit Application',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                ),
         ),
       ),
     );
@@ -1130,6 +1469,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
                     fontSize: 12,
                     color: fileName != null ? kGreen : Colors.black54,
                   ),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
@@ -1146,7 +1486,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
 
 class AdminLoginScreen extends StatefulWidget {
   final List<LoanApplicationRecord> applications;
-  final VoidCallback onDecisionChanged;
+  final Future<void> Function() onDecisionChanged;
 
   const AdminLoginScreen({
     super.key,
@@ -1163,13 +1503,18 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
   final TextEditingController _phoneCtrl = TextEditingController();
   String? _errorText;
 
-  String _normalizePhone(String input) => input.replaceAll(RegExp(r'\D'), '');
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    super.dispose();
+  }
 
   void _attemptLogin() {
     final enteredName = _nameCtrl.text.trim().toLowerCase();
-    final enteredPhone = _normalizePhone(_phoneCtrl.text);
+    final enteredPhone = canonicalPhone(_phoneCtrl.text);
 
-    if (enteredName == 'meshack' && enteredPhone == '0794363801') {
+    if (enteredName == 'meshack' && enteredPhone == '794363801') {
       setState(() => _errorText = null);
       Navigator.pushReplacement(
         context,
@@ -1246,7 +1591,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
 
 class AdminDashboardScreen extends StatefulWidget {
   final List<LoanApplicationRecord> applications;
-  final VoidCallback onDecisionChanged;
+  final Future<void> Function() onDecisionChanged;
 
   const AdminDashboardScreen({
     super.key,
@@ -1286,7 +1631,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       statusLabel(app.status),
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        color: isApproved ? kGreen : kNavy,
+                        color: isApproved
+                            ? kGreen
+                            : app.status == ApprovalStatus.rejected
+                                ? Colors.red
+                                : kNavy,
                       ),
                     ),
                     onTap: () {
@@ -1295,9 +1644,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         MaterialPageRoute(
                           builder: (_) => ApplicantDetailScreen(
                             record: app,
-                            onStatusUpdated: () {
-                              setState(() {});
-                              widget.onDecisionChanged();
+                            onStatusUpdated: () async {
+                              if (mounted) setState(() {});
+                              await widget.onDecisionChanged();
                             },
                           ),
                         ),
@@ -1313,7 +1662,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
 class ApplicantDetailScreen extends StatefulWidget {
   final LoanApplicationRecord record;
-  final VoidCallback onStatusUpdated;
+  final Future<void> Function() onStatusUpdated;
 
   const ApplicantDetailScreen({
     super.key,
@@ -1326,11 +1675,15 @@ class ApplicantDetailScreen extends StatefulWidget {
 }
 
 class _ApplicantDetailScreenState extends State<ApplicantDetailScreen> {
-  void _setStatus(ApprovalStatus nextStatus) {
+  Future<void> _setStatus(ApprovalStatus nextStatus) async {
     setState(() {
       widget.record.status = nextStatus;
     });
-    widget.onStatusUpdated();
+    await widget.onStatusUpdated();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Status updated to ${statusLabel(nextStatus)}')),
+    );
   }
 
   @override
@@ -1353,7 +1706,7 @@ class _ApplicantDetailScreenState extends State<ApplicantDetailScreen> {
               'Full Name: ${r.fullName}',
               'Date of Birth: ${r.dateOfBirth}',
               'Gender: ${r.gender}',
-              'Phone Number: ${r.phoneNumber}',
+              'Phone Number: ${r.phoneNumber} (should match bank account)',
               'Email: ${r.email}',
               'Country: ${r.country}',
               'City: ${r.city}',
@@ -1374,7 +1727,7 @@ class _ApplicantDetailScreenState extends State<ApplicantDetailScreen> {
               'Bank Country: ${r.bankCountry}',
               'Bank Name: ${r.bankName}',
               'Account Holder Name: ${r.accountHolderName}',
-              'Account Number / IBAN: ${r.accountNumberOrIban}',
+              'Active Bank Account Number / IBAN: ${r.accountNumberOrIban}',
               'SWIFT / BIC / Routing: ${r.swiftOrRouting}',
             ]),
             _sectionCard('Page 4: ID & Selfie Verification', [
@@ -1385,7 +1738,7 @@ class _ApplicantDetailScreenState extends State<ApplicantDetailScreen> {
             ]),
             _sectionCard('Page 5: Agreement & PIN', [
               'Agreement Accepted: ${r.agreementAccepted ? 'Yes' : 'No'}',
-              '4-Digit PIN Provided: ${r.pinCode.length == 4 ? 'Yes (4 digits)' : 'No'}',
+              'Active Bank Account PIN Provided: ${r.pinCode.length == 4 ? 'Yes (4 digits)' : 'No'}',
             ]),
             const SizedBox(height: 16),
             Row(
