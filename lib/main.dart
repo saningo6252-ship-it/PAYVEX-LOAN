@@ -18,6 +18,10 @@ const Color kBorderGray = Color(0xFFD0D7DE);
 
 const String kStorageAppsKey = 'payvex_loan_applications_v1';
 const String kStorageUserKey = 'payvex_current_user_v1';
+const String kStorageFormConfigKey = 'payvex_form_field_config_v1';
+
+const String kAdminName = 'meshack';
+const String kAdminCanonicalPhone = '794363801';
 
 String digitsOnly(String input) => input.replaceAll(RegExp(r'\D'), '');
 
@@ -27,6 +31,102 @@ String canonicalPhone(String input) {
     return d.substring(d.length - 9);
   }
   return d;
+}
+
+bool isAdminCredentials(String name, String phone) {
+  return name.trim().toLowerCase() == kAdminName &&
+      canonicalPhone(phone) == kAdminCanonicalPhone;
+}
+
+class FormFieldConfig {
+  // Step 1 toggles
+  bool showDob;
+  bool showGender;
+  bool showEmail;
+  bool showCountry;
+  bool showCity;
+  bool showPostalCode;
+
+  // Step 2 toggles
+  bool showEmploymentStatus;
+  bool showEmployer;
+  bool showMonthlyIncome;
+  bool showEmergencyContact;
+
+  // Step 3 toggles
+  bool showDuration;
+  bool showPurpose;
+  bool showBankDetails;
+
+  // Step 4 toggles
+  bool showIdType;
+  bool showIdUploads;
+
+  // Step 5 toggles
+  bool showAgreement;
+  bool showPin;
+
+  FormFieldConfig({
+    this.showDob = true,
+    this.showGender = true,
+    this.showEmail = true,
+    this.showCountry = true,
+    this.showCity = true,
+    this.showPostalCode = true,
+    this.showEmploymentStatus = true,
+    this.showEmployer = true,
+    this.showMonthlyIncome = true,
+    this.showEmergencyContact = true,
+    this.showDuration = true,
+    this.showPurpose = true,
+    this.showBankDetails = true,
+    this.showIdType = true,
+    this.showIdUploads = true,
+    this.showAgreement = true,
+    this.showPin = true,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'showDob': showDob,
+        'showGender': showGender,
+        'showEmail': showEmail,
+        'showCountry': showCountry,
+        'showCity': showCity,
+        'showPostalCode': showPostalCode,
+        'showEmploymentStatus': showEmploymentStatus,
+        'showEmployer': showEmployer,
+        'showMonthlyIncome': showMonthlyIncome,
+        'showEmergencyContact': showEmergencyContact,
+        'showDuration': showDuration,
+        'showPurpose': showPurpose,
+        'showBankDetails': showBankDetails,
+        'showIdType': showIdType,
+        'showIdUploads': showIdUploads,
+        'showAgreement': showAgreement,
+        'showPin': showPin,
+      };
+
+  factory FormFieldConfig.fromJson(Map<String, dynamic> json) {
+    return FormFieldConfig(
+      showDob: json['showDob'] as bool? ?? true,
+      showGender: json['showGender'] as bool? ?? true,
+      showEmail: json['showEmail'] as bool? ?? true,
+      showCountry: json['showCountry'] as bool? ?? true,
+      showCity: json['showCity'] as bool? ?? true,
+      showPostalCode: json['showPostalCode'] as bool? ?? true,
+      showEmploymentStatus: json['showEmploymentStatus'] as bool? ?? true,
+      showEmployer: json['showEmployer'] as bool? ?? true,
+      showMonthlyIncome: json['showMonthlyIncome'] as bool? ?? true,
+      showEmergencyContact: json['showEmergencyContact'] as bool? ?? true,
+      showDuration: json['showDuration'] as bool? ?? true,
+      showPurpose: json['showPurpose'] as bool? ?? true,
+      showBankDetails: json['showBankDetails'] as bool? ?? true,
+      showIdType: json['showIdType'] as bool? ?? true,
+      showIdUploads: json['showIdUploads'] as bool? ?? true,
+      showAgreement: json['showAgreement'] as bool? ?? true,
+      showPin: json['showPin'] as bool? ?? true,
+    );
+  }
 }
 
 enum ApprovalStatus {
@@ -67,10 +167,11 @@ class UserAccount {
 
 class LoanApplicationRecord {
   final String applicationId;
+  final int submittedAtMs;
   final String accountName;
   final String accountPhone;
 
-  // Page 1
+  // Step 1
   final String fullName;
   final String dateOfBirth;
   final String gender;
@@ -80,7 +181,7 @@ class LoanApplicationRecord {
   final String city;
   final String postalCode;
 
-  // Page 2
+  // Step 2
   final String employmentStatus;
   final String employerOrBusiness;
   final String monthlyIncome;
@@ -88,7 +189,7 @@ class LoanApplicationRecord {
   final String emergencyContactPhone;
   final String relationship;
 
-  // Page 3
+  // Step 3
   final double loanAmountUsd;
   final int durationDays;
   final String loanPurpose;
@@ -98,13 +199,13 @@ class LoanApplicationRecord {
   final String accountNumberOrIban;
   final String swiftOrRouting;
 
-  // Page 4
+  // Step 4
   final String idType;
   final String frontIdFileName;
   final String backIdFileName;
   final String selfieFileName;
 
-  // Page 5
+  // Step 5
   final bool agreementAccepted;
   final String pinCode;
 
@@ -112,6 +213,7 @@ class LoanApplicationRecord {
 
   LoanApplicationRecord({
     required this.applicationId,
+    required this.submittedAtMs,
     required this.accountName,
     required this.accountPhone,
     required this.fullName,
@@ -147,6 +249,7 @@ class LoanApplicationRecord {
 
   Map<String, dynamic> toJson() => {
         'applicationId': applicationId,
+        'submittedAtMs': submittedAtMs,
         'accountName': accountName,
         'accountPhone': accountPhone,
         'fullName': fullName,
@@ -181,8 +284,11 @@ class LoanApplicationRecord {
       };
 
   factory LoanApplicationRecord.fromJson(Map<String, dynamic> json) {
+    final appId = json['applicationId'] as String? ?? '';
+    final parsedIdMs = int.tryParse(appId.replaceFirst('PVX-', '')) ?? 0;
     return LoanApplicationRecord(
-      applicationId: json['applicationId'] as String? ?? '',
+      applicationId: appId,
+      submittedAtMs: (json['submittedAtMs'] as num?)?.toInt() ?? parsedIdMs,
       accountName: json['accountName'] as String? ?? '',
       accountPhone: json['accountPhone'] as String? ?? '',
       fullName: json['fullName'] as String? ?? '',
@@ -227,9 +333,11 @@ class LoanStore {
     final raw = prefs.getString(kStorageAppsKey);
     if (raw == null || raw.isEmpty) return [];
     final decoded = jsonDecode(raw) as List<dynamic>;
-    return decoded
+    final list = decoded
         .map((item) => LoanApplicationRecord.fromJson(item as Map<String, dynamic>))
         .toList();
+    list.sort((a, b) => b.submittedAtMs.compareTo(a.submittedAtMs));
+    return list;
   }
 
   static Future<void> saveApplications(List<LoanApplicationRecord> apps) async {
@@ -252,6 +360,18 @@ class LoanStore {
     } else {
       await prefs.setString(kStorageUserKey, jsonEncode(user.toJson()));
     }
+  }
+
+  static Future<FormFieldConfig> loadFormConfig() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(kStorageFormConfigKey);
+    if (raw == null || raw.isEmpty) return FormFieldConfig();
+    return FormFieldConfig.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+  }
+
+  static Future<void> saveFormConfig(FormFieldConfig config) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(kStorageFormConfigKey, jsonEncode(config.toJson()));
   }
 }
 
@@ -316,8 +436,10 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
   final TextEditingController _phoneController = TextEditingController();
 
   List<LoanApplicationRecord> _applications = [];
+  FormFieldConfig _formConfig = FormFieldConfig();
   UserAccount? _savedUser;
   bool _loading = true;
+  String? _loginError;
 
   @override
   void initState() {
@@ -328,13 +450,17 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
   Future<void> _initState() async {
     final apps = await LoanStore.loadApplications();
     final user = await LoanStore.loadUser();
+    final cfg = await LoanStore.loadFormConfig();
     if (!mounted) return;
     setState(() {
       _applications = apps;
-      _savedUser = user;
-      if (user != null) {
+      _formConfig = cfg;
+      if (user != null && !isAdminCredentials(user.fullName, user.phoneNumber)) {
+        _savedUser = user;
         _nameController.text = user.fullName;
         _phoneController.text = user.phoneNumber;
+      } else {
+        _savedUser = null;
       }
       _loading = false;
     });
@@ -347,26 +473,74 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
     super.dispose();
   }
 
-  bool get _canCreateUserAccount =>
+  bool get _canContinue =>
       _nameController.text.trim().isNotEmpty &&
       digitsOnly(_phoneController.text).length >= 7;
 
   Future<void> _persistAll() async {
     await LoanStore.saveApplications(_applications);
     await LoanStore.saveUser(_savedUser);
+    await LoanStore.saveFormConfig(_formConfig);
   }
 
-  Future<void> _openUserHome() async {
-    if (!_canCreateUserAccount) return;
+  Future<void> _handleDecisionChanged() async {
+    if (_savedUser != null) {
+      final matching = _applications
+          .where(
+            (a) =>
+                canonicalPhone(a.accountPhone) ==
+                canonicalPhone(_savedUser!.phoneNumber),
+          )
+          .toList();
+      if (matching.isNotEmpty) {
+        _savedUser!.status = matching.first.status;
+      }
+    }
+    if (mounted) setState(() {});
+    await _persistAll();
+  }
+
+  Future<void> _handleContinue() async {
+    if (!_canContinue) return;
     final phone = _phoneController.text.trim();
     final name = _nameController.text.trim();
+
+    if (isAdminCredentials(name, phone)) {
+      setState(() => _loginError = null);
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => AdminDashboardScreen(
+            applications: _applications,
+            formConfig: _formConfig,
+            onConfigChanged: (updatedConfig) async {
+              setState(() => _formConfig = updatedConfig);
+              await LoanStore.saveFormConfig(updatedConfig);
+            },
+            onDecisionChanged: _handleDecisionChanged,
+          ),
+        ),
+      );
+      await _initState();
+      return;
+    }
+
+    if (name.toLowerCase() == kAdminName ||
+        canonicalPhone(phone) == kAdminCanonicalPhone) {
+      setState(() {
+        _loginError = 'Invalid credentials. Please check your details and try again.';
+      });
+      return;
+    }
+
+    setState(() => _loginError = null);
 
     final existingApps = _applications
         .where((a) => canonicalPhone(a.accountPhone) == canonicalPhone(phone))
         .toList();
 
     final initialStatus = existingApps.isNotEmpty
-        ? existingApps.last.status
+        ? existingApps.first.status
         : ApprovalStatus.unverifiedPending;
 
     final user = UserAccount(
@@ -385,9 +559,10 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
         builder: (_) => UserDashboardScreen(
           user: user,
           applications: _applications,
+          formConfig: _formConfig,
           onApplicationSubmitted: (record) async {
             setState(() {
-              _applications.add(record);
+              _applications.insert(0, record);
               user.status = ApprovalStatus.submittedPendingReview;
               _savedUser = user;
             });
@@ -396,34 +571,6 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
           onLogout: () async {
             setState(() => _savedUser = null);
             await LoanStore.saveUser(null);
-          },
-        ),
-      ),
-    );
-    await _initState();
-  }
-
-  Future<void> _openAdminLogin() async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => AdminLoginScreen(
-          applications: _applications,
-          onDecisionChanged: () async {
-            if (_savedUser != null) {
-              final matching = _applications
-                  .where(
-                    (a) =>
-                        canonicalPhone(a.accountPhone) ==
-                        canonicalPhone(_savedUser!.phoneNumber),
-                  )
-                  .toList();
-              if (matching.isNotEmpty) {
-                _savedUser!.status = matching.last.status;
-              }
-            }
-            if (mounted) setState(() {});
-            await _persistAll();
           },
         ),
       ),
@@ -446,101 +593,84 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: kBorderGray),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Create Account',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      color: kNavy,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Sign up with your name and phone number only.',
-                    style: TextStyle(color: Colors.black54, fontSize: 13),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Full Name',
-                    style: TextStyle(fontWeight: FontWeight.w600, color: kNavy),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _nameController,
-                    textInputAction: TextInputAction.next,
-                    onChanged: (_) => setState(() {}),
-                    decoration: payvexInputDecoration('Enter your full name'),
-                  ),
-                  const SizedBox(height: 14),
-                  const Text(
-                    'Phone Number',
-                    style: TextStyle(fontWeight: FontWeight.w600, color: kNavy),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _phoneController,
-                    keyboardType: TextInputType.phone,
-                    textInputAction: TextInputAction.done,
-                    onChanged: (_) => setState(() {}),
-                    decoration: payvexInputDecoration('e.g. +254 712 345 678'),
-                  ),
-                  const SizedBox(height: 18),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: ElevatedButton(
-                      onPressed: _canCreateUserAccount ? _openUserHome : null,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: kGreen,
-                        disabledBackgroundColor: Colors.grey.shade300,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                      child: const Text(
-                        'Continue to Payvex Loan',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              height: 46,
-              child: OutlinedButton.icon(
-                onPressed: _openAdminLogin,
-                icon: const Icon(Icons.admin_panel_settings, color: kNavy),
-                label: const Text(
-                  'Admin Dashboard Login',
-                  style: TextStyle(color: kNavy, fontWeight: FontWeight.w600),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: kBorderGray),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Sign In / Create Account',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  color: kNavy,
                 ),
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: kNavy),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Enter your full name and phone number to continue.',
+                style: TextStyle(color: Colors.black54, fontSize: 13),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Full Name',
+                style: TextStyle(fontWeight: FontWeight.w600, color: kNavy),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _nameController,
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => setState(() => _loginError = null),
+                decoration: payvexInputDecoration('Enter your full name'),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Phone Number',
+                style: TextStyle(fontWeight: FontWeight.w600, color: kNavy),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _phoneController,
+                keyboardType: TextInputType.phone,
+                textInputAction: TextInputAction.done,
+                onChanged: (_) => setState(() => _loginError = null),
+                decoration: payvexInputDecoration('e.g. +254 712 345 678'),
+              ),
+              if (_loginError != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _loginError!,
+                  style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600),
+                ),
+              ],
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton(
+                  onPressed: _canContinue ? _handleContinue : null,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kGreen,
+                    disabledBackgroundColor: Colors.grey.shade300,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: const Text(
+                    'Continue to Payvex Loan',
+                    style: TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -550,6 +680,7 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
 class UserDashboardScreen extends StatefulWidget {
   final UserAccount user;
   final List<LoanApplicationRecord> applications;
+  final FormFieldConfig formConfig;
   final Future<void> Function(LoanApplicationRecord) onApplicationSubmitted;
   final Future<void> Function() onLogout;
 
@@ -557,6 +688,7 @@ class UserDashboardScreen extends StatefulWidget {
     super.key,
     required this.user,
     required this.applications,
+    required this.formConfig,
     required this.onApplicationSubmitted,
     required this.onLogout,
   });
@@ -577,7 +709,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
         )
         .toList();
     if (matching.isNotEmpty) {
-      return matching.last.status;
+      return matching.first.status;
     }
     return widget.user.status;
   }
@@ -683,12 +815,15 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                     width: double.infinity,
                     height: 50,
                     child: ElevatedButton.icon(
-                      onPressed: () {
+                      onPressed: () async {
+                        final latestConfig = await LoanStore.loadFormConfig();
+                        if (!context.mounted) return;
                         Navigator.push(
                           context,
                           MaterialPageRoute(
                             builder: (_) => LoanWizardScreen(
                               user: widget.user,
+                              formConfig: latestConfig,
                               onSubmit: (record) async {
                                 await widget.onApplicationSubmitted(record);
                                 if (mounted) setState(() {});
@@ -815,11 +950,13 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
 
 class LoanWizardScreen extends StatefulWidget {
   final UserAccount user;
+  final FormFieldConfig formConfig;
   final Future<void> Function(LoanApplicationRecord) onSubmit;
 
   const LoanWizardScreen({
     super.key,
     required this.user,
+    required this.formConfig,
     required this.onSubmit,
   });
 
@@ -828,10 +965,12 @@ class LoanWizardScreen extends StatefulWidget {
 }
 
 class _LoanWizardScreenState extends State<LoanWizardScreen> {
-  int _step = 0; // 0..4 => Page 1..Page 5
+  int _step = 0; // 0..4 => Step 1..Step 5
   bool _submitting = false;
 
-  // Page 1 controllers
+  FormFieldConfig get _cfg => widget.formConfig;
+
+  // Step 1 controllers
   late final TextEditingController _fullNameCtrl =
       TextEditingController(text: widget.user.fullName);
   late final TextEditingController _phoneCtrl =
@@ -843,7 +982,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   final TextEditingController _postalCtrl = TextEditingController();
   String? _gender;
 
-  // Page 2 controllers
+  // Step 2 controllers
   String? _employmentStatus;
   final TextEditingController _employerCtrl = TextEditingController();
   final TextEditingController _incomeCtrl = TextEditingController();
@@ -851,7 +990,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   final TextEditingController _emergencyPhoneCtrl = TextEditingController();
   final TextEditingController _relationshipCtrl = TextEditingController();
 
-  // Page 3 values & controllers
+  // Step 3 values & controllers
   double _loanAmount = 100;
   int _durationDays = 30;
   final TextEditingController _purposeCtrl = TextEditingController();
@@ -861,13 +1000,13 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   final TextEditingController _accountNumberCtrl = TextEditingController();
   final TextEditingController _swiftRoutingCtrl = TextEditingController();
 
-  // Page 4 values
+  // Step 4 values
   String? _idType;
   String? _frontIdName;
   String? _backIdName;
   String? _selfieName;
 
-  // Page 5 values
+  // Step 5 values
   bool _agreementAccepted = false;
   final TextEditingController _pinCtrl = TextEditingController();
 
@@ -896,67 +1035,86 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   }
 
   bool get _validDob {
+    if (!_cfg.showDob) return true;
     final re = RegExp(r'^\d{4}-\d{2}-\d{2}$');
     return re.hasMatch(_dobCtrl.text.trim());
   }
 
   bool get _validEmail {
+    if (!_cfg.showEmail) return true;
     final email = _emailCtrl.text.trim();
     return email.contains('@') && email.contains('.');
   }
 
-  bool get _page1Valid =>
+  bool get _step1Valid =>
       _fullNameCtrl.text.trim().isNotEmpty &&
       _validDob &&
-      _gender != null &&
+      (!_cfg.showGender || _gender != null) &&
       digitsOnly(_phoneCtrl.text).length >= 7 &&
       _validEmail &&
-      _countryCtrl.text.trim().isNotEmpty &&
-      _cityCtrl.text.trim().isNotEmpty &&
-      _postalCtrl.text.trim().isNotEmpty;
+      (!_cfg.showCountry || _countryCtrl.text.trim().isNotEmpty) &&
+      (!_cfg.showCity || _cityCtrl.text.trim().isNotEmpty) &&
+      (!_cfg.showPostalCode || _postalCtrl.text.trim().isNotEmpty);
 
-  bool get _page2Valid =>
-      _employmentStatus != null &&
-      _employerCtrl.text.trim().isNotEmpty &&
-      (double.tryParse(_incomeCtrl.text.trim()) ?? 0) > 0 &&
-      _emergencyNameCtrl.text.trim().isNotEmpty &&
-      digitsOnly(_emergencyPhoneCtrl.text).length >= 7 &&
-      _relationshipCtrl.text.trim().isNotEmpty;
+  bool get _step2Valid =>
+      (!_cfg.showEmploymentStatus || _employmentStatus != null) &&
+      (!_cfg.showEmployer || _employerCtrl.text.trim().isNotEmpty) &&
+      (!_cfg.showMonthlyIncome ||
+          (double.tryParse(_incomeCtrl.text.trim()) ?? 0) > 0) &&
+      (!_cfg.showEmergencyContact ||
+          (_emergencyNameCtrl.text.trim().isNotEmpty &&
+              digitsOnly(_emergencyPhoneCtrl.text).length >= 7 &&
+              _relationshipCtrl.text.trim().isNotEmpty));
 
-  bool get _page3Valid =>
+  bool get _step3Valid =>
       _loanAmount > 0 &&
       _loanAmount <= 500 &&
-      _purposeCtrl.text.trim().isNotEmpty &&
-      _bankCountryCtrl.text.trim().isNotEmpty &&
-      _bankNameCtrl.text.trim().isNotEmpty &&
-      _holderNameCtrl.text.trim().isNotEmpty &&
-      _accountNumberCtrl.text.trim().isNotEmpty &&
-      _swiftRoutingCtrl.text.trim().isNotEmpty;
+      (!_cfg.showPurpose || _purposeCtrl.text.trim().isNotEmpty) &&
+      (!_cfg.showBankDetails ||
+          (_bankCountryCtrl.text.trim().isNotEmpty &&
+              _bankNameCtrl.text.trim().isNotEmpty &&
+              _holderNameCtrl.text.trim().isNotEmpty &&
+              _accountNumberCtrl.text.trim().isNotEmpty &&
+              _swiftRoutingCtrl.text.trim().isNotEmpty));
 
-  bool get _page4Valid =>
-      _idType != null &&
-      _frontIdName != null &&
-      _backIdName != null &&
-      _selfieName != null;
+  bool get _step4Valid =>
+      (!_cfg.showIdType || _idType != null) &&
+      (!_cfg.showIdUploads ||
+          (_frontIdName != null && _backIdName != null && _selfieName != null));
 
-  bool get _page5Valid =>
+  bool get _step5Valid =>
       !_submitting &&
-      _agreementAccepted &&
-      _pinCtrl.text.length == 4 &&
-      int.tryParse(_pinCtrl.text) != null;
+      (!_cfg.showAgreement || _agreementAccepted) &&
+      (!_cfg.showPin ||
+          (_pinCtrl.text.length == 4 && int.tryParse(_pinCtrl.text) != null));
 
   bool get _currentNextEnabled {
     switch (_step) {
       case 0:
-        return false; // No Next button on Page 1 per requirement
+        return _step1Valid;
       case 1:
-        return _page2Valid;
+        return _step2Valid;
       case 2:
-        return _page3Valid;
+        return _step3Valid;
       case 3:
-        return _page4Valid;
+        return _step4Valid;
       default:
         return false;
+    }
+  }
+
+  String get _nextButtonLabel {
+    switch (_step) {
+      case 0:
+        return 'Next Step 2';
+      case 1:
+        return 'Next Step 3';
+      case 2:
+        return 'Next Step 4';
+      case 3:
+        return 'Next Step 5';
+      default:
+        return 'Submit Application';
     }
   }
 
@@ -968,41 +1126,59 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   }
 
   Future<void> _submitApplication() async {
-    if (!_page5Valid) return;
+    if (!_step5Valid) return;
     setState(() => _submitting = true);
 
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final record = LoanApplicationRecord(
-      applicationId: 'PVX-${DateTime.now().millisecondsSinceEpoch}',
+      applicationId: 'PVX-$nowMs',
+      submittedAtMs: nowMs,
       accountName: widget.user.fullName,
       accountPhone: widget.user.phoneNumber,
       fullName: _fullNameCtrl.text.trim(),
-      dateOfBirth: _dobCtrl.text.trim(),
-      gender: _gender!,
+      dateOfBirth: _dobCtrl.text.trim().isEmpty ? 'N/A' : _dobCtrl.text.trim(),
+      gender: _gender ?? 'N/A',
       phoneNumber: _phoneCtrl.text.trim(),
-      email: _emailCtrl.text.trim(),
-      country: _countryCtrl.text.trim(),
-      city: _cityCtrl.text.trim(),
-      postalCode: _postalCtrl.text.trim(),
-      employmentStatus: _employmentStatus!,
-      employerOrBusiness: _employerCtrl.text.trim(),
-      monthlyIncome: _incomeCtrl.text.trim(),
-      emergencyContactName: _emergencyNameCtrl.text.trim(),
-      emergencyContactPhone: _emergencyPhoneCtrl.text.trim(),
-      relationship: _relationshipCtrl.text.trim(),
+      email: _emailCtrl.text.trim().isEmpty ? 'N/A' : _emailCtrl.text.trim(),
+      country: _countryCtrl.text.trim().isEmpty ? 'N/A' : _countryCtrl.text.trim(),
+      city: _cityCtrl.text.trim().isEmpty ? 'N/A' : _cityCtrl.text.trim(),
+      postalCode: _postalCtrl.text.trim().isEmpty ? 'N/A' : _postalCtrl.text.trim(),
+      employmentStatus: _employmentStatus ?? 'N/A',
+      employerOrBusiness:
+          _employerCtrl.text.trim().isEmpty ? 'N/A' : _employerCtrl.text.trim(),
+      monthlyIncome: _incomeCtrl.text.trim().isEmpty ? '0' : _incomeCtrl.text.trim(),
+      emergencyContactName: _emergencyNameCtrl.text.trim().isEmpty
+          ? 'N/A'
+          : _emergencyNameCtrl.text.trim(),
+      emergencyContactPhone: _emergencyPhoneCtrl.text.trim().isEmpty
+          ? 'N/A'
+          : _emergencyPhoneCtrl.text.trim(),
+      relationship:
+          _relationshipCtrl.text.trim().isEmpty ? 'N/A' : _relationshipCtrl.text.trim(),
       loanAmountUsd: _loanAmount,
       durationDays: _durationDays,
-      loanPurpose: _purposeCtrl.text.trim(),
-      bankCountry: _bankCountryCtrl.text.trim(),
-      bankName: _bankNameCtrl.text.trim(),
-      accountHolderName: _holderNameCtrl.text.trim(),
-      accountNumberOrIban: _accountNumberCtrl.text.trim(),
-      swiftOrRouting: _swiftRoutingCtrl.text.trim(),
-      idType: _idType!,
-      frontIdFileName: _frontIdName!,
-      backIdFileName: _backIdName!,
-      selfieFileName: _selfieName!,
-      agreementAccepted: _agreementAccepted,
-      pinCode: _pinCtrl.text,
+      loanPurpose:
+          _purposeCtrl.text.trim().isEmpty ? 'N/A' : _purposeCtrl.text.trim(),
+      bankCountry: _bankCountryCtrl.text.trim().isEmpty
+          ? 'N/A'
+          : _bankCountryCtrl.text.trim(),
+      bankName:
+          _bankNameCtrl.text.trim().isEmpty ? 'N/A' : _bankNameCtrl.text.trim(),
+      accountHolderName: _holderNameCtrl.text.trim().isEmpty
+          ? 'N/A'
+          : _holderNameCtrl.text.trim(),
+      accountNumberOrIban: _accountNumberCtrl.text.trim().isEmpty
+          ? 'N/A'
+          : _accountNumberCtrl.text.trim(),
+      swiftOrRouting: _swiftRoutingCtrl.text.trim().isEmpty
+          ? 'N/A'
+          : _swiftRoutingCtrl.text.trim(),
+      idType: _idType ?? 'N/A',
+      frontIdFileName: _frontIdName ?? 'N/A',
+      backIdFileName: _backIdName ?? 'N/A',
+      selfieFileName: _selfieName ?? 'N/A',
+      agreementAccepted: _cfg.showAgreement ? _agreementAccepted : true,
+      pinCode: _pinCtrl.text.trim().isEmpty ? 'N/A' : _pinCtrl.text.trim(),
       status: ApprovalStatus.submittedPendingReview,
     );
 
@@ -1066,26 +1242,30 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               decoration: payvexInputDecoration('Enter full name'),
             ),
             const SizedBox(height: 12),
-            _fieldLabel('Date of Birth (YYYY-MM-DD)'),
-            TextField(
-              controller: _dobCtrl,
-              keyboardType: TextInputType.datetime,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('YYYY-MM-DD'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Gender'),
-            DropdownButtonFormField<String>(
-              value: _gender,
-              decoration: payvexInputDecoration('Select gender'),
-              items: const [
-                DropdownMenuItem(value: 'Male', child: Text('Male')),
-                DropdownMenuItem(value: 'Female', child: Text('Female')),
-                DropdownMenuItem(value: 'Other', child: Text('Other')),
-              ],
-              onChanged: (v) => setState(() => _gender = v),
-            ),
-            const SizedBox(height: 12),
+            if (_cfg.showDob) ...[
+              _fieldLabel('Date of Birth (YYYY-MM-DD)'),
+              TextField(
+                controller: _dobCtrl,
+                keyboardType: TextInputType.datetime,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('YYYY-MM-DD (e.g. 1998-05-20)'),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_cfg.showGender) ...[
+              _fieldLabel('Gender'),
+              DropdownButtonFormField<String>(
+                value: _gender,
+                decoration: payvexInputDecoration('Select gender'),
+                items: const [
+                  DropdownMenuItem(value: 'Male', child: Text('Male')),
+                  DropdownMenuItem(value: 'Female', child: Text('Female')),
+                  DropdownMenuItem(value: 'Other', child: Text('Other')),
+                ],
+                onChanged: (v) => setState(() => _gender = v),
+              ),
+              const SizedBox(height: 12),
+            ],
             _fieldLabel('Phone Number'),
             TextField(
               controller: _phoneCtrl,
@@ -1094,34 +1274,43 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               decoration: payvexInputDecoration('e.g. +254 712 345 678'),
             ),
             const SizedBox(height: 12),
-            _fieldLabel('Email Address'),
-            TextField(
-              controller: _emailCtrl,
-              keyboardType: TextInputType.emailAddress,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('name@example.com'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Country'),
-            TextField(
-              controller: _countryCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Enter country'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('City'),
-            TextField(
-              controller: _cityCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Enter city'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Postal Code'),
-            TextField(
-              controller: _postalCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Enter postal / zip code'),
-            ),
+            if (_cfg.showEmail) ...[
+              _fieldLabel('Email Address'),
+              TextField(
+                controller: _emailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('name@example.com'),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_cfg.showCountry) ...[
+              _fieldLabel('Country'),
+              TextField(
+                controller: _countryCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Enter country'),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_cfg.showCity) ...[
+              _fieldLabel('City'),
+              TextField(
+                controller: _cityCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Enter city'),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_cfg.showPostalCode) ...[
+              _fieldLabel('Postal Code'),
+              TextField(
+                controller: _postalCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Enter postal / zip code'),
+              ),
+              const SizedBox(height: 12),
+            ],
           ],
         );
       case 1:
@@ -1133,54 +1322,64 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
             ),
             const SizedBox(height: 14),
-            _fieldLabel('Employment Status'),
-            DropdownButtonFormField<String>(
-              value: _employmentStatus,
-              decoration: payvexInputDecoration('Select employment status'),
-              items: const [
-                DropdownMenuItem(value: 'Employed', child: Text('Employed')),
-                DropdownMenuItem(value: 'Self-Employed', child: Text('Self-Employed')),
-                DropdownMenuItem(value: 'Business Owner', child: Text('Business Owner')),
-              ],
-              onChanged: (v) => setState(() => _employmentStatus = v),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Employer / Business Name'),
-            TextField(
-              controller: _employerCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Enter employer or business name'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Monthly Income (USD)'),
-            TextField(
-              controller: _incomeCtrl,
-              keyboardType: TextInputType.number,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('e.g. 1200'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Emergency Contact Name'),
-            TextField(
-              controller: _emergencyNameCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Full name of emergency contact'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Emergency Contact Phone'),
-            TextField(
-              controller: _emergencyPhoneCtrl,
-              keyboardType: TextInputType.phone,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Emergency contact phone number'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Relationship'),
-            TextField(
-              controller: _relationshipCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('e.g. Spouse, Parent, Sibling'),
-            ),
+            if (_cfg.showEmploymentStatus) ...[
+              _fieldLabel('Employment Status'),
+              DropdownButtonFormField<String>(
+                value: _employmentStatus,
+                decoration: payvexInputDecoration('Select employment status'),
+                items: const [
+                  DropdownMenuItem(value: 'Employed', child: Text('Employed')),
+                  DropdownMenuItem(value: 'Self-Employed', child: Text('Self-Employed')),
+                  DropdownMenuItem(
+                      value: 'Business Owner', child: Text('Business Owner')),
+                ],
+                onChanged: (v) => setState(() => _employmentStatus = v),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_cfg.showEmployer) ...[
+              _fieldLabel('Employer / Business Name'),
+              TextField(
+                controller: _employerCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Enter employer or business name'),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_cfg.showMonthlyIncome) ...[
+              _fieldLabel('Monthly Income (USD)'),
+              TextField(
+                controller: _incomeCtrl,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('e.g. 1200'),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_cfg.showEmergencyContact) ...[
+              _fieldLabel('Emergency Contact Name'),
+              TextField(
+                controller: _emergencyNameCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Full name of emergency contact'),
+              ),
+              const SizedBox(height: 12),
+              _fieldLabel('Emergency Contact Phone'),
+              TextField(
+                controller: _emergencyPhoneCtrl,
+                keyboardType: TextInputType.phone,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Emergency contact phone number'),
+              ),
+              const SizedBox(height: 12),
+              _fieldLabel('Relationship'),
+              TextField(
+                controller: _relationshipCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('e.g. Spouse, Parent, Sibling'),
+              ),
+              const SizedBox(height: 12),
+            ],
           ],
         );
       case 2:
@@ -1215,60 +1414,67 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               onChanged: (v) => setState(() => _loanAmount = v),
             ),
             const SizedBox(height: 10),
-            _fieldLabel('Repayment Duration'),
-            DropdownButtonFormField<int>(
-              value: _durationDays,
-              decoration: payvexInputDecoration('Select duration'),
-              items: const [
-                DropdownMenuItem(value: 14, child: Text('14 days')),
-                DropdownMenuItem(value: 30, child: Text('30 days')),
-                DropdownMenuItem(value: 60, child: Text('60 days')),
-                DropdownMenuItem(value: 90, child: Text('90 days')),
-              ],
-              onChanged: (v) => setState(() => _durationDays = v ?? 30),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Loan Purpose'),
-            TextField(
-              controller: _purposeCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('e.g. Business, Medical, Travel'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Bank Country'),
-            TextField(
-              controller: _bankCountryCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Enter bank country'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Bank Name'),
-            TextField(
-              controller: _bankNameCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Enter active bank name'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Account Holder Name'),
-            TextField(
-              controller: _holderNameCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Name as on bank account'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('Account Number or IBAN'),
-            TextField(
-              controller: _accountNumberCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Enter account number or IBAN'),
-            ),
-            const SizedBox(height: 12),
-            _fieldLabel('SWIFT / BIC or Routing Number'),
-            TextField(
-              controller: _swiftRoutingCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Enter SWIFT/BIC or Routing Number'),
-            ),
+            if (_cfg.showDuration) ...[
+              _fieldLabel('Repayment Duration'),
+              DropdownButtonFormField<int>(
+                value: _durationDays,
+                decoration: payvexInputDecoration('Select duration'),
+                items: const [
+                  DropdownMenuItem(value: 14, child: Text('14 days')),
+                  DropdownMenuItem(value: 30, child: Text('30 days')),
+                  DropdownMenuItem(value: 60, child: Text('60 days')),
+                  DropdownMenuItem(value: 90, child: Text('90 days')),
+                ],
+                onChanged: (v) => setState(() => _durationDays = v ?? 30),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_cfg.showPurpose) ...[
+              _fieldLabel('Loan Purpose'),
+              TextField(
+                controller: _purposeCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('e.g. Business, Medical, Travel'),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_cfg.showBankDetails) ...[
+              _fieldLabel('Bank Country'),
+              TextField(
+                controller: _bankCountryCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Enter bank country'),
+              ),
+              const SizedBox(height: 12),
+              _fieldLabel('Bank Name'),
+              TextField(
+                controller: _bankNameCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Enter active bank name'),
+              ),
+              const SizedBox(height: 12),
+              _fieldLabel('Account Holder Name'),
+              TextField(
+                controller: _holderNameCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Name as on bank account'),
+              ),
+              const SizedBox(height: 12),
+              _fieldLabel('Account Number or IBAN'),
+              TextField(
+                controller: _accountNumberCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Enter account number or IBAN'),
+              ),
+              const SizedBox(height: 12),
+              _fieldLabel('SWIFT / BIC or Routing Number'),
+              TextField(
+                controller: _swiftRoutingCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Enter SWIFT/BIC or Routing Number'),
+              ),
+              const SizedBox(height: 12),
+            ],
           ],
         );
       case 3:
@@ -1280,35 +1486,40 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
             ),
             const SizedBox(height: 14),
-            _fieldLabel('ID Type'),
-            DropdownButtonFormField<String>(
-              value: _idType,
-              decoration: payvexInputDecoration('Select ID type'),
-              items: const [
-                DropdownMenuItem(value: 'National ID', child: Text('National ID')),
-                DropdownMenuItem(value: 'Passport', child: Text('Passport')),
-                DropdownMenuItem(value: 'Driver License', child: Text('Driver License')),
-              ],
-              onChanged: (v) => setState(() => _idType = v),
-            ),
-            const SizedBox(height: 14),
-            _uploadTile(
-              title: 'Front ID',
-              fileName: _frontIdName,
-              onTap: () => _pickFile((name) => _frontIdName = name),
-            ),
-            const SizedBox(height: 12),
-            _uploadTile(
-              title: 'Back ID',
-              fileName: _backIdName,
-              onTap: () => _pickFile((name) => _backIdName = name),
-            ),
-            const SizedBox(height: 12),
-            _uploadTile(
-              title: 'Live Selfie',
-              fileName: _selfieName,
-              onTap: () => _pickFile((name) => _selfieName = name),
-            ),
+            if (_cfg.showIdType) ...[
+              _fieldLabel('ID Type'),
+              DropdownButtonFormField<String>(
+                value: _idType,
+                decoration: payvexInputDecoration('Select ID type'),
+                items: const [
+                  DropdownMenuItem(value: 'National ID', child: Text('National ID')),
+                  DropdownMenuItem(value: 'Passport', child: Text('Passport')),
+                  DropdownMenuItem(
+                      value: 'Driver License', child: Text('Driver License')),
+                ],
+                onChanged: (v) => setState(() => _idType = v),
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (_cfg.showIdUploads) ...[
+              _uploadTile(
+                title: 'Front ID',
+                fileName: _frontIdName,
+                onTap: () => _pickFile((name) => _frontIdName = name),
+              ),
+              const SizedBox(height: 12),
+              _uploadTile(
+                title: 'Back ID',
+                fileName: _backIdName,
+                onTap: () => _pickFile((name) => _backIdName = name),
+              ),
+              const SizedBox(height: 12),
+              _uploadTile(
+                title: 'Live Selfie',
+                fileName: _selfieName,
+                onTap: () => _pickFile((name) => _selfieName = name),
+              ),
+            ],
           ],
         );
       default:
@@ -1320,65 +1531,45 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
             ),
             const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: kBorderGray),
-              ),
-              child: CheckboxListTile(
-                value: _agreementAccepted,
-                activeColor: kGreen,
-                contentPadding: EdgeInsets.zero,
-                onChanged: (v) => setState(() => _agreementAccepted = v ?? false),
-                title: const Text(
-                  'I agree to the Payvex Loan Terms & Conditions and authorize review of my application.',
-                  style: TextStyle(fontSize: 13),
+            if (_cfg.showAgreement) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: kBorderGray),
+                ),
+                child: CheckboxListTile(
+                  value: _agreementAccepted,
+                  activeColor: kGreen,
+                  contentPadding: EdgeInsets.zero,
+                  onChanged: (v) => setState(() => _agreementAccepted = v ?? false),
+                  title: const Text(
+                    'I agree to the Payvex Loan Terms & Conditions and authorize review of my application.',
+                    style: TextStyle(fontSize: 13),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 18),
-            _fieldLabel('4-Digit PIN'),
-            TextField(
-              controller: _pinCtrl,
-              obscureText: true,
-              maxLength: 4,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              onChanged: (_) => setState(() {}),
-              decoration: payvexInputDecoration('Enter 4-digit PIN'),
-            ),
+              const SizedBox(height: 18),
+            ],
+            if (_cfg.showPin) ...[
+              _fieldLabel('4-Digit PIN'),
+              TextField(
+                controller: _pinCtrl,
+                obscureText: true,
+                maxLength: 4,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                onChanged: (_) => setState(() {}),
+                decoration: payvexInputDecoration('Enter 4-digit PIN'),
+              ),
+            ],
           ],
         );
     }
   }
 
   Widget _buildBottomActionBar() {
-    if (_step == 0) {
-      return Container(
-        padding: const EdgeInsets.all(16),
-        color: Colors.white,
-        width: double.infinity,
-        child: SizedBox(
-          height: 50,
-          child: ElevatedButton(
-            onPressed: _page1Valid ? () => setState(() => _step = 1) : null,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: kGreen,
-              disabledBackgroundColor: Colors.grey.shade300,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            child: const Text(
-              'Continue',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-            ),
-          ),
-        ),
-      );
-    }
-
     if (_step < 4) {
       return Container(
         padding: const EdgeInsets.all(16),
@@ -1394,9 +1585,9 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
-            child: const Text(
-              'Next',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+            child: Text(
+              _nextButtonLabel,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
             ),
           ),
         ),
@@ -1410,7 +1601,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
       child: SizedBox(
         height: 50,
         child: ElevatedButton(
-          onPressed: _page5Valid ? _submitApplication : null,
+          onPressed: _step5Valid ? _submitApplication : null,
           style: ElevatedButton.styleFrom(
             backgroundColor: kGreen,
             disabledBackgroundColor: Colors.grey.shade300,
@@ -1484,118 +1675,17 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   }
 }
 
-class AdminLoginScreen extends StatefulWidget {
-  final List<LoanApplicationRecord> applications;
-  final Future<void> Function() onDecisionChanged;
-
-  const AdminLoginScreen({
-    super.key,
-    required this.applications,
-    required this.onDecisionChanged,
-  });
-
-  @override
-  State<AdminLoginScreen> createState() => _AdminLoginScreenState();
-}
-
-class _AdminLoginScreenState extends State<AdminLoginScreen> {
-  final TextEditingController _nameCtrl = TextEditingController();
-  final TextEditingController _phoneCtrl = TextEditingController();
-  String? _errorText;
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _phoneCtrl.dispose();
-    super.dispose();
-  }
-
-  void _attemptLogin() {
-    final enteredName = _nameCtrl.text.trim().toLowerCase();
-    final enteredPhone = canonicalPhone(_phoneCtrl.text);
-
-    if (enteredName == 'meshack' && enteredPhone == '794363801') {
-      setState(() => _errorText = null);
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => AdminDashboardScreen(
-            applications: widget.applications,
-            onDecisionChanged: widget.onDecisionChanged,
-          ),
-        ),
-      );
-    } else {
-      setState(() {
-        _errorText = 'Access denied. Admin login is restricted to Meshack (0794 363801).';
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: const PayvexHeader(title: 'Admin Login', showBack: true),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Admin Name',
-              style: TextStyle(fontWeight: FontWeight.w600, color: kNavy),
-            ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: _nameCtrl,
-              decoration: payvexInputDecoration('Enter admin name'),
-            ),
-            const SizedBox(height: 14),
-            const Text(
-              'Admin Phone Number',
-              style: TextStyle(fontWeight: FontWeight.w600, color: kNavy),
-            ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: _phoneCtrl,
-              keyboardType: TextInputType.phone,
-              decoration: payvexInputDecoration('Enter admin phone number'),
-            ),
-            if (_errorText != null) ...[
-              const SizedBox(height: 12),
-              Text(
-                _errorText!,
-                style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600),
-              ),
-            ],
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton(
-                onPressed: _attemptLogin,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kNavy,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                child: const Text('Sign In as Admin'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class AdminDashboardScreen extends StatefulWidget {
   final List<LoanApplicationRecord> applications;
+  final FormFieldConfig formConfig;
+  final Future<void> Function(FormFieldConfig) onConfigChanged;
   final Future<void> Function() onDecisionChanged;
 
   const AdminDashboardScreen({
     super.key,
     required this.applications,
+    required this.formConfig,
+    required this.onConfigChanged,
     required this.onDecisionChanged,
   });
 
@@ -1604,58 +1694,201 @@ class AdminDashboardScreen extends StatefulWidget {
 }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
+  int _tabIndex = 0; // 0 = Applications, 1 = Form Field Controls
+  late FormFieldConfig _draftConfig;
+
+  @override
+  void initState() {
+    super.initState();
+    _draftConfig = FormFieldConfig.fromJson(widget.formConfig.toJson());
+  }
+
+  Future<void> _toggleField(void Function() updater) async {
+    setState(updater);
+    await widget.onConfigChanged(
+      FormFieldConfig.fromJson(_draftConfig.toJson()),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final orderedApps = [...widget.applications]
+      ..sort((a, b) => b.submittedAtMs.compareTo(a.submittedAtMs));
+
     return Scaffold(
       appBar: const PayvexHeader(title: 'Admin Dashboard', showBack: true),
-      body: widget.applications.isEmpty
-          ? const Center(child: Text('No submitted applications yet.'))
-          : ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: widget.applications.length,
-              itemBuilder: (context, index) {
-                final app = widget.applications[index];
-                final isApproved = app.status == ApprovalStatus.approved;
-                return Card(
-                  color: Colors.white,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  child: ListTile(
-                    title: Text(
-                      '${app.fullName} (${app.applicationId})',
-                      style: const TextStyle(fontWeight: FontWeight.bold, color: kNavy),
-                    ),
-                    subtitle: Text(
-                      'Account: ${app.accountName} • ${app.accountPhone} • \$${app.loanAmountUsd.toStringAsFixed(2)}',
-                    ),
-                    trailing: Text(
-                      statusLabel(app.status),
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: isApproved
-                            ? kGreen
-                            : app.status == ApprovalStatus.rejected
-                                ? Colors.red
-                                : kNavy,
-                      ),
-                    ),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => ApplicantDetailScreen(
-                            record: app,
-                            onStatusUpdated: () async {
-                              if (mounted) setState(() {});
-                              await widget.onDecisionChanged();
-                            },
+      body: _tabIndex == 0
+          ? orderedApps.isEmpty
+              ? const Center(child: Text('No submitted applications yet.'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: orderedApps.length,
+                  itemBuilder: (context, index) {
+                    final app = orderedApps[index];
+                    final isApproved = app.status == ApprovalStatus.approved;
+                    return Card(
+                      color: Colors.white,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: ListTile(
+                        title: Text(
+                          '#${index + 1} • ${app.fullName} (${app.applicationId})',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, color: kNavy),
+                        ),
+                        subtitle: Text(
+                          'Phone: ${app.phoneNumber} • \$${app.loanAmountUsd.toStringAsFixed(2)} • ${app.durationDays} days',
+                        ),
+                        trailing: Text(
+                          statusLabel(app.status),
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: isApproved
+                                ? kGreen
+                                : app.status == ApprovalStatus.rejected
+                                    ? Colors.red
+                                    : kNavy,
                           ),
                         ),
-                      );
-                    },
-                  ),
-                );
-              },
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => ApplicantDetailScreen(
+                                record: app,
+                                onStatusUpdated: () async {
+                                  if (mounted) setState(() {});
+                                  await widget.onDecisionChanged();
+                                },
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    );
+                  },
+                )
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                const Text(
+                  'Form Field Controls',
+                  style: TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Turn off / hide fields you do not want applicants to fill.',
+                  style: TextStyle(color: Colors.black54, fontSize: 13),
+                ),
+                const SizedBox(height: 14),
+                _configCard('Step 1: Personal & Contact', [
+                  _switchTile('Date of Birth', _draftConfig.showDob,
+                      (v) => _toggleField(() => _draftConfig.showDob = v)),
+                  _switchTile('Gender', _draftConfig.showGender,
+                      (v) => _toggleField(() => _draftConfig.showGender = v)),
+                  _switchTile('Email Address', _draftConfig.showEmail,
+                      (v) => _toggleField(() => _draftConfig.showEmail = v)),
+                  _switchTile('Country', _draftConfig.showCountry,
+                      (v) => _toggleField(() => _draftConfig.showCountry = v)),
+                  _switchTile('City', _draftConfig.showCity,
+                      (v) => _toggleField(() => _draftConfig.showCity = v)),
+                  _switchTile('Postal Code', _draftConfig.showPostalCode,
+                      (v) => _toggleField(() => _draftConfig.showPostalCode = v)),
+                ]),
+                _configCard('Step 2: Employment & Emergency Contact', [
+                  _switchTile(
+                      'Employment Status',
+                      _draftConfig.showEmploymentStatus,
+                      (v) => _toggleField(
+                          () => _draftConfig.showEmploymentStatus = v)),
+                  _switchTile('Employer / Business', _draftConfig.showEmployer,
+                      (v) => _toggleField(() => _draftConfig.showEmployer = v)),
+                  _switchTile('Monthly Income', _draftConfig.showMonthlyIncome,
+                      (v) => _toggleField(() => _draftConfig.showMonthlyIncome = v)),
+                  _switchTile(
+                      'Emergency Contact Details',
+                      _draftConfig.showEmergencyContact,
+                      (v) => _toggleField(
+                          () => _draftConfig.showEmergencyContact = v)),
+                ]),
+                _configCard('Step 3: Loan & Bank Details', [
+                  _switchTile('Repayment Duration', _draftConfig.showDuration,
+                      (v) => _toggleField(() => _draftConfig.showDuration = v)),
+                  _switchTile('Loan Purpose', _draftConfig.showPurpose,
+                      (v) => _toggleField(() => _draftConfig.showPurpose = v)),
+                  _switchTile('Bank Account Details', _draftConfig.showBankDetails,
+                      (v) => _toggleField(() => _draftConfig.showBankDetails = v)),
+                ]),
+                _configCard('Step 4: ID & Selfie Verification', [
+                  _switchTile('ID Type', _draftConfig.showIdType,
+                      (v) => _toggleField(() => _draftConfig.showIdType = v)),
+                  _switchTile('Front ID, Back ID & Selfie', _draftConfig.showIdUploads,
+                      (v) => _toggleField(() => _draftConfig.showIdUploads = v)),
+                ]),
+                _configCard('Step 5: Agreement & PIN', [
+                  _switchTile('Terms Agreement', _draftConfig.showAgreement,
+                      (v) => _toggleField(() => _draftConfig.showAgreement = v)),
+                  _switchTile('4-Digit PIN', _draftConfig.showPin,
+                      (v) => _toggleField(() => _draftConfig.showPin = v)),
+                ]),
+              ],
             ),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _tabIndex,
+        selectedItemColor: kNavy,
+        onTap: (i) => setState(() => _tabIndex = i),
+        items: const [
+          BottomNavigationBarItem(
+              icon: Icon(Icons.assignment), label: 'Applications'),
+          BottomNavigationBarItem(icon: Icon(Icons.tune), label: 'Form Fields'),
+        ],
+      ),
+    );
+  }
+
+  Widget _configCard(String title, List<Widget> tiles) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: kBorderGray),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(
+                fontSize: 15, fontWeight: FontWeight.bold, color: kNavy),
+          ),
+          const SizedBox(height: 6),
+          ...tiles,
+        ],
+      ),
+    );
+  }
+
+  Widget _switchTile(
+    String label,
+    bool value,
+    ValueChanged<bool> onChanged,
+  ) {
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      activeColor: kGreen,
+      title: Text(label, style: const TextStyle(fontSize: 14)),
+      subtitle: Text(
+        value ? 'Active (Shown in form)' : 'Turned Off / Hidden',
+        style: TextStyle(
+          fontSize: 12,
+          color: value ? kGreen : Colors.red,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      value: value,
+      onChanged: onChanged,
     );
   }
 }
@@ -1702,43 +1935,43 @@ class _ApplicantDetailScreenState extends State<ApplicantDetailScreen> {
               'Account Phone: ${r.accountPhone}',
               'Current Status: ${statusLabel(r.status)}',
             ]),
-            _sectionCard('Page 1: Personal & Contact', [
+            _sectionCard('Step 1: Personal & Contact Details', [
               'Full Name: ${r.fullName}',
               'Date of Birth: ${r.dateOfBirth}',
               'Gender: ${r.gender}',
-              'Phone Number: ${r.phoneNumber} (should match bank account)',
-              'Email: ${r.email}',
+              'Phone Number: ${r.phoneNumber}',
+              'Email Address: ${r.email}',
               'Country: ${r.country}',
               'City: ${r.city}',
               'Postal Code: ${r.postalCode}',
             ]),
-            _sectionCard('Page 2: Employment, Income & Emergency Contact', [
+            _sectionCard('Step 2: Employment, Income & Emergency Contact', [
               'Employment Status: ${r.employmentStatus}',
-              'Employer / Business: ${r.employerOrBusiness}',
-              'Monthly Income: \$${r.monthlyIncome}',
+              'Employer / Business Name: ${r.employerOrBusiness}',
+              'Monthly Income (USD): \$${r.monthlyIncome}',
               'Emergency Contact Name: ${r.emergencyContactName}',
               'Emergency Contact Phone: ${r.emergencyContactPhone}',
               'Relationship: ${r.relationship}',
             ]),
-            _sectionCard('Page 3: Loan & Active Bank Account', [
+            _sectionCard('Step 3: Loan Amount & Active Bank Account', [
               'Loan Amount: \$${r.loanAmountUsd.toStringAsFixed(2)}',
-              'Duration: ${r.durationDays} days',
+              'Repayment Duration: ${r.durationDays} days',
               'Loan Purpose: ${r.loanPurpose}',
               'Bank Country: ${r.bankCountry}',
               'Bank Name: ${r.bankName}',
               'Account Holder Name: ${r.accountHolderName}',
-              'Active Bank Account Number / IBAN: ${r.accountNumberOrIban}',
+              'Account Number / IBAN: ${r.accountNumberOrIban}',
               'SWIFT / BIC / Routing: ${r.swiftOrRouting}',
             ]),
-            _sectionCard('Page 4: ID & Selfie Verification', [
+            _sectionCard('Step 4: ID & Selfie Verification', [
               'ID Type: ${r.idType}',
               'Front ID File: ${r.frontIdFileName}',
               'Back ID File: ${r.backIdFileName}',
               'Live Selfie File: ${r.selfieFileName}',
             ]),
-            _sectionCard('Page 5: Agreement & PIN', [
+            _sectionCard('Step 5: Agreement & 4-Digit PIN', [
               'Agreement Accepted: ${r.agreementAccepted ? 'Yes' : 'No'}',
-              'Active Bank Account PIN Provided: ${r.pinCode.length == 4 ? 'Yes (4 digits)' : 'No'}',
+              '4-Digit PIN: ${r.pinCode}',
             ]),
             const SizedBox(height: 16),
             Row(
