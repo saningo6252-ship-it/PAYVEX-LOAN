@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -18,10 +17,10 @@ const Color kGreen = Color(0xFF00C853);
 const Color kBgLight = Color(0xFFF4F6F9);
 const Color kBorderGray = Color(0xFFD0D7DE);
 
-const String kStorageAppsKey = 'payvex_loan_applications_v4';
-const String kStorageUserKey = 'payvex_current_user_v4';
-const String kStorageFormConfigKey = 'payvex_form_field_config_v4';
-const String kStorageCustomDetailsKey = 'payvex_custom_details_v4';
+const String kStorageAppsKey = 'payvex_loan_applications_v5';
+const String kStorageUserKey = 'payvex_current_user_v5';
+const String kStorageFormConfigKey = 'payvex_form_field_config_v5';
+const String kStorageCustomDetailsKey = 'payvex_custom_details_v5';
 
 // Weka URL na Anon Key yako ya Supabase hapa chini ili mabadiliko ya fomu
 // na maombi yasambae kwa watumiaji wote (USA, Afrika, n.k.) papo hapo.
@@ -264,7 +263,6 @@ class LoanApplicationRecord {
   final bool agreementAccepted;
   final String pinCode;
 
-  // Custom details / extra notes captured at submission
   final Map<String, String> extraDetails;
 
   ApprovalStatus status;
@@ -396,26 +394,48 @@ class CloudSyncService {
   static bool get isConfigured =>
       kSupabaseUrl.trim().isNotEmpty && kSupabaseAnonKey.trim().isNotEmpty;
 
-  static Map<String, String> get _headers => {
-        'apikey': kSupabaseAnonKey,
-        'Authorization': 'Bearer $kSupabaseAnonKey',
-        'Content-Type': 'application/json',
-        'Prefer': 'resolution=merge-duplicates',
-      };
+  static Future<String?> _sendJsonRequest({
+    required String method,
+    required Uri uri,
+    Map<String, dynamic>? body,
+  }) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final req = await client.openUrl(method, uri);
+      req.headers.set('apikey', kSupabaseAnonKey);
+      req.headers.set('Authorization', 'Bearer $kSupabaseAnonKey');
+      req.headers.set('Content-Type', 'application/json');
+      if (method == 'POST') {
+        req.headers.set('Prefer', 'resolution=merge-duplicates');
+      }
+      if (body != null) {
+        req.write(jsonEncode(body));
+      }
+      final resp = await req.close().timeout(const Duration(seconds: 8));
+      final text = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        return text;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   static Future<FormFieldConfig?> fetchRemoteConfig() async {
     if (!isConfigured) return null;
+    final uri = Uri.parse(
+      '$kSupabaseUrl/rest/v1/$kSupabaseConfigTable?id=eq.global&select=config_json',
+    );
+    final raw = await _sendJsonRequest(method: 'GET', uri: uri);
+    if (raw == null || raw.isEmpty) return null;
     try {
-      final uri = Uri.parse(
-        '$kSupabaseUrl/rest/v1/$kSupabaseConfigTable?id=eq.global&select=config_json',
-      );
-      final res = await http.get(uri, headers: _headers);
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final rows = jsonDecode(res.body) as List<dynamic>;
-        if (rows.isNotEmpty) {
-          final map = rows.first['config_json'] as Map<String, dynamic>?;
-          if (map != null) return FormFieldConfig.fromJson(map);
-        }
+      final rows = jsonDecode(raw) as List<dynamic>;
+      if (rows.isNotEmpty) {
+        final map = rows.first['config_json'] as Map<String, dynamic>?;
+        if (map != null) return FormFieldConfig.fromJson(map);
       }
     } catch (_) {}
     return null;
@@ -423,35 +443,32 @@ class CloudSyncService {
 
   static Future<void> pushRemoteConfig(FormFieldConfig config) async {
     if (!isConfigured) return;
-    try {
-      final uri = Uri.parse('$kSupabaseUrl/rest/v1/$kSupabaseConfigTable');
-      await http.post(
-        uri,
-        headers: _headers,
-        body: jsonEncode({
-          'id': 'global',
-          'config_json': config.toJson(),
-        }),
-      );
-    } catch (_) {}
+    final uri = Uri.parse('$kSupabaseUrl/rest/v1/$kSupabaseConfigTable');
+    await _sendJsonRequest(
+      method: 'POST',
+      uri: uri,
+      body: {
+        'id': 'global',
+        'config_json': config.toJson(),
+      },
+    );
   }
 
   static Future<List<LoanApplicationRecord>?> fetchRemoteApplications() async {
     if (!isConfigured) return null;
+    final uri = Uri.parse(
+      '$kSupabaseUrl/rest/v1/$kSupabaseAppsTable?select=payload&order=submitted_at_ms.desc',
+    );
+    final raw = await _sendJsonRequest(method: 'GET', uri: uri);
+    if (raw == null || raw.isEmpty) return null;
     try {
-      final uri = Uri.parse(
-        '$kSupabaseUrl/rest/v1/$kSupabaseAppsTable?select=payload&order=submitted_at_ms.desc',
-      );
-      final res = await http.get(uri, headers: _headers);
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final rows = jsonDecode(res.body) as List<dynamic>;
-        final apps = rows
-            .map((r) => LoanApplicationRecord.fromJson(
-                (r as Map<String, dynamic>)['payload'] as Map<String, dynamic>))
-            .toList()
-          ..sort((a, b) => b.submittedAtMs.compareTo(a.submittedAtMs));
-        return apps;
-      }
+      final rows = jsonDecode(raw) as List<dynamic>;
+      final apps = rows
+          .map((r) => LoanApplicationRecord.fromJson(
+              (r as Map<String, dynamic>)['payload'] as Map<String, dynamic>))
+          .toList()
+        ..sort((a, b) => b.submittedAtMs.compareTo(a.submittedAtMs));
+      return apps;
     } catch (_) {}
     return null;
   }
@@ -459,18 +476,16 @@ class CloudSyncService {
   static Future<void> upsertRemoteApplication(
       LoanApplicationRecord record) async {
     if (!isConfigured) return;
-    try {
-      final uri = Uri.parse('$kSupabaseUrl/rest/v1/$kSupabaseAppsTable');
-      await http.post(
-        uri,
-        headers: _headers,
-        body: jsonEncode({
-          'application_id': record.applicationId,
-          'submitted_at_ms': record.submittedAtMs,
-          'payload': record.toJson(),
-        }),
-      );
-    } catch (_) {}
+    final uri = Uri.parse('$kSupabaseUrl/rest/v1/$kSupabaseAppsTable');
+    await _sendJsonRequest(
+      method: 'POST',
+      uri: uri,
+      body: {
+        'application_id': record.applicationId,
+        'submitted_at_ms': record.submittedAtMs,
+        'payload': record.toJson(),
+      },
+    );
   }
 }
 
