@@ -1,10 +1,11 @@
 name: payvex_loan
-description: Payvex Loan application built with Flutter.
-publish_to: 'none'
+description: "Payvex Loan Flutter Application"
+publish_to: "none"
+
 version: 1.0.0+1
 
 environment:
-  sdk: '>=3.4.0 <4.0.0'
+  sdk: ">=3.4.0 <4.0.0"
 
 dependencies:
   flutter:
@@ -15,7 +16,12 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^4.0.0
+  flutter_launcher_icons: ^0.13.1
 
 flutter:
   uses-material-design: true
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "IMG-20261207-WA8368.jpg"
