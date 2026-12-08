@@ -30,7 +30,7 @@ jobs:
       - name: Ensure Android project exists
         run: |
           if [ ! -f "android/app/src/main/AndroidManifest.xml" ]; then
-            flutter create --platforms=android --org com.payvex .
+            flutter create --platforms=android --project-name payvex_loan --org com.payvex .
           fi
 
       - name: Install dependencies
