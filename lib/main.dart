@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -16,9 +17,9 @@ const Color kGreen = Color(0xFF00C853);
 const Color kBgLight = Color(0xFFF4F6F9);
 const Color kBorderGray = Color(0xFFD0D7DE);
 
-const String kStorageAppsKey = 'payvex_loan_applications_v1';
-const String kStorageUserKey = 'payvex_current_user_v1';
-const String kStorageFormConfigKey = 'payvex_form_field_config_v1';
+const String kStorageAppsKey = 'payvex_loan_applications_v2';
+const String kStorageUserKey = 'payvex_current_user_v2';
+const String kStorageFormConfigKey = 'payvex_form_field_config_v2';
 
 const String kAdminName = 'meshack';
 const String kAdminCanonicalPhone = '794363801';
@@ -39,7 +40,6 @@ bool isAdminCredentials(String name, String phone) {
 }
 
 class FormFieldConfig {
-  // Step 1 toggles
   bool showDob;
   bool showGender;
   bool showEmail;
@@ -47,22 +47,18 @@ class FormFieldConfig {
   bool showCity;
   bool showPostalCode;
 
-  // Step 2 toggles
   bool showEmploymentStatus;
   bool showEmployer;
   bool showMonthlyIncome;
   bool showEmergencyContact;
 
-  // Step 3 toggles
   bool showDuration;
   bool showPurpose;
   bool showBankDetails;
 
-  // Step 4 toggles
   bool showIdType;
   bool showIdUploads;
 
-  // Step 5 toggles
   bool showAgreement;
   bool showPin;
 
@@ -139,17 +135,26 @@ enum ApprovalStatus {
 class UserAccount {
   final String fullName;
   final String phoneNumber;
+  final String password;
+  String? profileImagePath;
+  bool isAdmin;
   ApprovalStatus status;
 
   UserAccount({
     required this.fullName,
     required this.phoneNumber,
+    required this.password,
+    this.profileImagePath,
+    this.isAdmin = false,
     this.status = ApprovalStatus.unverifiedPending,
   });
 
   Map<String, dynamic> toJson() => {
         'fullName': fullName,
         'phoneNumber': phoneNumber,
+        'password': password,
+        'profileImagePath': profileImagePath,
+        'isAdmin': isAdmin,
         'status': status.name,
       };
 
@@ -157,6 +162,9 @@ class UserAccount {
     return UserAccount(
       fullName: json['fullName'] as String? ?? '',
       phoneNumber: json['phoneNumber'] as String? ?? '',
+      password: json['password'] as String? ?? '',
+      profileImagePath: json['profileImagePath'] as String?,
+      isAdmin: json['isAdmin'] as bool? ?? false,
       status: ApprovalStatus.values.firstWhere(
         (e) => e.name == json['status'],
         orElse: () => ApprovalStatus.unverifiedPending,
@@ -419,27 +427,29 @@ class PayvexLoanApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const RoleEntryScreen(),
+      home: const AccountAuthScreen(),
     );
   }
 }
 
-class RoleEntryScreen extends StatefulWidget {
-  const RoleEntryScreen({super.key});
+class AccountAuthScreen extends StatefulWidget {
+  const AccountAuthScreen({super.key});
 
   @override
-  State<RoleEntryScreen> createState() => _RoleEntryScreenState();
+  State<AccountAuthScreen> createState() => _AccountAuthScreenState();
 }
 
-class _RoleEntryScreenState extends State<RoleEntryScreen> {
+class _AccountAuthScreenState extends State<AccountAuthScreen> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
 
   List<LoanApplicationRecord> _applications = [];
   FormFieldConfig _formConfig = FormFieldConfig();
-  UserAccount? _savedUser;
+  UserAccount? _registeredAccount;
+  bool _isReturningUser = false;
   bool _loading = true;
-  String? _loginError;
+  String? _errorText;
 
   @override
   void initState() {
@@ -455,13 +465,17 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
     setState(() {
       _applications = apps;
       _formConfig = cfg;
-      if (user != null && !isAdminCredentials(user.fullName, user.phoneNumber)) {
-        _savedUser = user;
+      _registeredAccount = user;
+      _isReturningUser = user != null && user.password.isNotEmpty;
+      if (_isReturningUser && user != null) {
         _nameController.text = user.fullName;
         _phoneController.text = user.phoneNumber;
       } else {
-        _savedUser = null;
+        _nameController.clear();
+        _phoneController.clear();
       }
+      _passwordController.clear();
+      _errorText = null;
       _loading = false;
     });
   }
@@ -470,107 +484,96 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
   void dispose() {
     _nameController.dispose();
     _phoneController.dispose();
+    _passwordController.dispose();
     super.dispose();
   }
 
-  bool get _canContinue =>
+  bool get _formReady =>
       _nameController.text.trim().isNotEmpty &&
-      digitsOnly(_phoneController.text).length >= 7;
+      digitsOnly(_phoneController.text).length >= 7 &&
+      _passwordController.text.trim().length >= 4;
 
-  Future<void> _persistAll() async {
-    await LoanStore.saveApplications(_applications);
-    await LoanStore.saveUser(_savedUser);
-    await LoanStore.saveFormConfig(_formConfig);
-  }
-
-  Future<void> _handleDecisionChanged() async {
-    if (_savedUser != null) {
-      final matching = _applications
-          .where(
-            (a) =>
-                canonicalPhone(a.accountPhone) ==
-                canonicalPhone(_savedUser!.phoneNumber),
-          )
-          .toList();
-      if (matching.isNotEmpty) {
-        _savedUser!.status = matching.first.status;
-      }
-    }
-    if (mounted) setState(() {});
-    await _persistAll();
-  }
-
-  Future<void> _handleContinue() async {
-    if (!_canContinue) return;
-    final phone = _phoneController.text.trim();
+  Future<void> _handleSubmit() async {
+    if (!_formReady) return;
     final name = _nameController.text.trim();
+    final phone = _phoneController.text.trim();
+    final password = _passwordController.text.trim();
 
-    if (isAdminCredentials(name, phone)) {
-      setState(() => _loginError = null);
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => AdminDashboardScreen(
-            applications: _applications,
-            formConfig: _formConfig,
-            onConfigChanged: (updatedConfig) async {
-              setState(() => _formConfig = updatedConfig);
-              await LoanStore.saveFormConfig(updatedConfig);
-            },
-            onDecisionChanged: _handleDecisionChanged,
-          ),
-        ),
-      );
-      await _initState();
+    if (_isReturningUser && _registeredAccount != null) {
+      final matchesStoredUser =
+          canonicalPhone(phone) == canonicalPhone(_registeredAccount!.phoneNumber) &&
+              name.toLowerCase() == _registeredAccount!.fullName.toLowerCase() &&
+              password == _registeredAccount!.password;
+
+      if (!matchesStoredUser) {
+        setState(() {
+          _errorText = 'Invalid name, phone number, or password.';
+        });
+        return;
+      }
+
+      _registeredAccount!.isAdmin = isAdminCredentials(name, phone);
+      await LoanStore.saveUser(_registeredAccount);
+      if (!mounted) return;
+      await _openDashboard(_registeredAccount!);
       return;
     }
-
-    if (name.toLowerCase() == kAdminName ||
-        canonicalPhone(phone) == kAdminCanonicalPhone) {
-      setState(() {
-        _loginError = 'Invalid credentials. Please check your details and try again.';
-      });
-      return;
-    }
-
-    setState(() => _loginError = null);
 
     final existingApps = _applications
         .where((a) => canonicalPhone(a.accountPhone) == canonicalPhone(phone))
         .toList();
 
-    final initialStatus = existingApps.isNotEmpty
-        ? existingApps.first.status
-        : ApprovalStatus.unverifiedPending;
-
-    final user = UserAccount(
+    final createdUser = UserAccount(
       fullName: name,
       phoneNumber: phone,
-      status: initialStatus,
+      password: password,
+      isAdmin: isAdminCredentials(name, phone),
+      status: existingApps.isNotEmpty
+          ? existingApps.first.status
+          : ApprovalStatus.unverifiedPending,
     );
 
-    setState(() => _savedUser = user);
-    await _persistAll();
+    setState(() {
+      _registeredAccount = createdUser;
+      _isReturningUser = true;
+      _errorText = null;
+    });
+    await LoanStore.saveUser(createdUser);
     if (!mounted) return;
+    await _openDashboard(createdUser);
+  }
 
+  Future<void> _openDashboard(UserAccount activeUser) async {
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => UserDashboardScreen(
-          user: user,
+          user: activeUser,
           applications: _applications,
           formConfig: _formConfig,
+          onUserUpdated: (updated) async {
+            setState(() => _registeredAccount = updated);
+            await LoanStore.saveUser(updated);
+          },
+          onConfigChanged: (updatedCfg) async {
+            setState(() => _formConfig = updatedCfg);
+            await LoanStore.saveFormConfig(updatedCfg);
+          },
           onApplicationSubmitted: (record) async {
             setState(() {
               _applications.insert(0, record);
-              user.status = ApprovalStatus.submittedPendingReview;
-              _savedUser = user;
+              if (!activeUser.isAdmin) {
+                activeUser.status = ApprovalStatus.submittedPendingReview;
+              }
             });
-            await _persistAll();
+            await LoanStore.saveApplications(_applications);
+            await LoanStore.saveUser(activeUser);
           },
           onLogout: () async {
-            setState(() => _savedUser = null);
-            await LoanStore.saveUser(null);
+            setState(() {
+              _passwordController.clear();
+              _errorText = null;
+            });
           },
         ),
       ),
@@ -604,30 +607,32 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Sign In / Create Account',
-                style: TextStyle(
+              Text(
+                _isReturningUser ? 'Login' : 'Create Account',
+                style: const TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
                   color: kNavy,
                 ),
               ),
               const SizedBox(height: 6),
-              const Text(
-                'Enter your full name and phone number to continue.',
-                style: TextStyle(color: Colors.black54, fontSize: 13),
+              Text(
+                _isReturningUser
+                    ? 'Enter your name, phone number, and password to sign in.'
+                    : 'Create your account with your name, phone number, and password.',
+                style: const TextStyle(color: Colors.black54, fontSize: 13),
               ),
               const SizedBox(height: 16),
               const Text(
-                'Full Name',
+                'Name',
                 style: TextStyle(fontWeight: FontWeight.w600, color: kNavy),
               ),
               const SizedBox(height: 6),
               TextField(
                 controller: _nameController,
                 textInputAction: TextInputAction.next,
-                onChanged: (_) => setState(() => _loginError = null),
-                decoration: payvexInputDecoration('Enter your full name'),
+                onChanged: (_) => setState(() => _errorText = null),
+                decoration: payvexInputDecoration('Enter your name'),
               ),
               const SizedBox(height: 14),
               const Text(
@@ -638,14 +643,27 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
               TextField(
                 controller: _phoneController,
                 keyboardType: TextInputType.phone,
-                textInputAction: TextInputAction.done,
-                onChanged: (_) => setState(() => _loginError = null),
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => setState(() => _errorText = null),
                 decoration: payvexInputDecoration('e.g. +254 712 345 678'),
               ),
-              if (_loginError != null) ...[
+              const SizedBox(height: 14),
+              const Text(
+                'Password',
+                style: TextStyle(fontWeight: FontWeight.w600, color: kNavy),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _passwordController,
+                obscureText: true,
+                textInputAction: TextInputAction.done,
+                onChanged: (_) => setState(() => _errorText = null),
+                decoration: payvexInputDecoration('Enter your password'),
+              ),
+              if (_errorText != null) ...[
                 const SizedBox(height: 12),
                 Text(
-                  _loginError!,
+                  _errorText!,
                   style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600),
                 ),
               ],
@@ -654,7 +672,7 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
                 width: double.infinity,
                 height: 48,
                 child: ElevatedButton(
-                  onPressed: _canContinue ? _handleContinue : null,
+                  onPressed: _formReady ? _handleSubmit : null,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: kGreen,
                     disabledBackgroundColor: Colors.grey.shade300,
@@ -663,9 +681,9 @@ class _RoleEntryScreenState extends State<RoleEntryScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  child: const Text(
-                    'Continue to Payvex Loan',
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                  child: Text(
+                    _isReturningUser ? 'Login' : 'Create Account',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                   ),
                 ),
               ),
@@ -681,6 +699,8 @@ class UserDashboardScreen extends StatefulWidget {
   final UserAccount user;
   final List<LoanApplicationRecord> applications;
   final FormFieldConfig formConfig;
+  final Future<void> Function(UserAccount) onUserUpdated;
+  final Future<void> Function(FormFieldConfig) onConfigChanged;
   final Future<void> Function(LoanApplicationRecord) onApplicationSubmitted;
   final Future<void> Function() onLogout;
 
@@ -689,6 +709,8 @@ class UserDashboardScreen extends StatefulWidget {
     required this.user,
     required this.applications,
     required this.formConfig,
+    required this.onUserUpdated,
+    required this.onConfigChanged,
     required this.onApplicationSubmitted,
     required this.onLogout,
   });
@@ -712,6 +734,33 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
       return matching.first.status;
     }
     return widget.user.status;
+  }
+
+  Future<void> _pickProfileImageFromGallery() async {
+    final res = await FilePicker.platform.pickFiles(type: FileType.image);
+    final path = res?.files.single.path;
+    if (path != null && path.isNotEmpty) {
+      setState(() {
+        widget.user.profileImagePath = path;
+      });
+      await widget.onUserUpdated(widget.user);
+    }
+  }
+
+  Widget _buildAvatar({double radius = 24}) {
+    final path = widget.user.profileImagePath;
+    final hasFile = path != null && path.isNotEmpty && File(path).existsSync();
+    return GestureDetector(
+      onTap: _pickProfileImageFromGallery,
+      child: CircleAvatar(
+        radius: radius,
+        backgroundColor: Colors.white.withOpacity(0.18),
+        backgroundImage: hasFile ? FileImage(File(path)) : null,
+        child: !hasFile
+            ? Icon(Icons.add_a_photo, color: Colors.white, size: radius * 0.85)
+            : null,
+      ),
+    );
   }
 
   @override
@@ -748,34 +797,33 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'Maximum Loan Limit',
-                          style: TextStyle(color: Colors.white70, fontSize: 13),
-                        ),
-                        const SizedBox(height: 6),
-                        const Text(
-                          '\$500.00',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 32,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 14),
                         Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
+                            _buildAvatar(radius: 26),
+                            const SizedBox(width: 12),
                             Expanded(
-                              child: Text(
-                                widget.user.fullName,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                                overflow: TextOverflow.ellipsis,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    widget.user.fullName,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const Text(
+                                    'Tap photo to upload from gallery',
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10,
@@ -797,6 +845,20 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                               ),
                             ),
                           ],
+                        ),
+                        const SizedBox(height: 18),
+                        const Text(
+                          'Maximum Loan Limit',
+                          style: TextStyle(color: Colors.white70, fontSize: 13),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          '\$500.00',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 32,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ],
                     ),
@@ -891,6 +953,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                       Card(
                         color: Colors.white,
                         child: ListTile(
+                          leading: _buildAvatar(radius: 22),
                           title: Text(
                             widget.user.fullName,
                             style: const TextStyle(fontWeight: FontWeight.bold),
@@ -905,6 +968,69 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           ),
                         ),
                       ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 46,
+                        child: OutlinedButton.icon(
+                          onPressed: _pickProfileImageFromGallery,
+                          icon: const Icon(Icons.photo_library, color: kNavy),
+                          label: const Text(
+                            'Upload Profile Picture from Gallery',
+                            style: TextStyle(
+                              color: kNavy,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: kNavy),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (widget.user.isAdmin) ...[
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 48,
+                          child: ElevatedButton.icon(
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => AdminDashboardScreen(
+                                    applications: widget.applications,
+                                    formConfig: widget.formConfig,
+                                    onConfigChanged: widget.onConfigChanged,
+                                    onDecisionChanged: () async {
+                                      if (mounted) setState(() {});
+                                      await LoanStore.saveApplications(
+                                          widget.applications);
+                                    },
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.admin_panel_settings,
+                                color: Colors.white),
+                            label: const Text(
+                              'Admin Dashboard',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: kNavy,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 16),
                       SizedBox(
                         width: double.infinity,
@@ -917,7 +1043,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           },
                           icon: const Icon(Icons.logout, color: Colors.red),
                           label: const Text(
-                            'Switch / Clear Account',
+                            'Log Out',
                             style: TextStyle(
                               color: Colors.red,
                               fontWeight: FontWeight.w600,
@@ -970,7 +1096,6 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
 
   FormFieldConfig get _cfg => widget.formConfig;
 
-  // Step 1 controllers
   late final TextEditingController _fullNameCtrl =
       TextEditingController(text: widget.user.fullName);
   late final TextEditingController _phoneCtrl =
@@ -982,7 +1107,6 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   final TextEditingController _postalCtrl = TextEditingController();
   String? _gender;
 
-  // Step 2 controllers
   String? _employmentStatus;
   final TextEditingController _employerCtrl = TextEditingController();
   final TextEditingController _incomeCtrl = TextEditingController();
@@ -990,7 +1114,6 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   final TextEditingController _emergencyPhoneCtrl = TextEditingController();
   final TextEditingController _relationshipCtrl = TextEditingController();
 
-  // Step 3 values & controllers
   double _loanAmount = 100;
   int _durationDays = 30;
   final TextEditingController _purposeCtrl = TextEditingController();
@@ -1000,13 +1123,11 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   final TextEditingController _accountNumberCtrl = TextEditingController();
   final TextEditingController _swiftRoutingCtrl = TextEditingController();
 
-  // Step 4 values
   String? _idType;
   String? _frontIdName;
   String? _backIdName;
   String? _selfieName;
 
-  // Step 5 values
   bool _agreementAccepted = false;
   final TextEditingController _pinCtrl = TextEditingController();
 
@@ -1088,33 +1209,30 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
       (!_cfg.showPin ||
           (_pinCtrl.text.length == 4 && int.tryParse(_pinCtrl.text) != null));
 
-  bool get _currentNextEnabled {
-    switch (_step) {
-      case 0:
-        return _step1Valid;
-      case 1:
-        return _step2Valid;
-      case 2:
-        return _step3Valid;
-      case 3:
-        return _step4Valid;
-      default:
-        return false;
+  void _goToNextStep() {
+    if (_step == 0 && _step1Valid) {
+      setState(() => _step = 1);
+    } else if (_step == 1 && _step2Valid) {
+      setState(() => _step = 2);
+    } else if (_step == 2 && _step3Valid) {
+      setState(() => _step = 3);
+    } else if (_step == 3 && _step4Valid) {
+      setState(() => _step = 4);
     }
   }
 
-  String get _nextButtonLabel {
+  String get _bottomButtonLabel {
     switch (_step) {
       case 0:
-        return 'Next Step 2';
+        return 'Next Step 1';
       case 1:
-        return 'Next Step 3';
+        return 'Next Step 2';
       case 2:
-        return 'Next Step 4';
+        return 'Next Step 3';
       case 3:
-        return 'Next Step 5';
+        return 'Next Step 4';
       default:
-        return 'Submit Application';
+        return 'Next Step 5';
     }
   }
 
@@ -1578,15 +1696,14 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
         child: SizedBox(
           height: 50,
           child: ElevatedButton(
-            onPressed: _currentNextEnabled ? () => setState(() => _step++) : null,
+            onPressed: _goToNextStep,
             style: ElevatedButton.styleFrom(
               backgroundColor: kGreen,
-              disabledBackgroundColor: Colors.grey.shade300,
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
             child: Text(
-              _nextButtonLabel,
+              _bottomButtonLabel,
               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
             ),
           ),
@@ -1598,27 +1715,56 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
       padding: const EdgeInsets.all(16),
       color: Colors.white,
       width: double.infinity,
-      child: SizedBox(
-        height: 50,
-        child: ElevatedButton(
-          onPressed: _step5Valid ? _submitApplication : null,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: kGreen,
-            disabledBackgroundColor: Colors.grey.shade300,
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          ),
-          child: _submitting
-              ? const SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
-                )
-              : const Text(
-                  'Submit Application',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            height: 46,
+            child: OutlinedButton(
+              onPressed: () => setState(() => _step = 4),
+              style: OutlinedButton.styleFrom(
+                side: const BorderSide(color: kNavy),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              child: Text(
+                _bottomButtonLabel,
+                style: const TextStyle(
+                  color: kNavy,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
                 ),
-        ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            height: 50,
+            child: ElevatedButton(
+              onPressed: _step5Valid ? _submitApplication : null,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: kGreen,
+                disabledBackgroundColor: Colors.grey.shade300,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              child: _submitting
+                  ? const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 2.5,
+                      ),
+                    )
+                  : const Text(
+                      'Submit Application',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1736,7 +1882,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                               fontWeight: FontWeight.bold, color: kNavy),
                         ),
                         subtitle: Text(
-                          'Phone: ${app.phoneNumber} • \$${app.loanAmountUsd.toStringAsFixed(2)} • ${app.durationDays} days',
+                          '${app.country}, ${app.city} • ${app.phoneNumber} • \$${app.loanAmountUsd.toStringAsFixed(2)} • ${app.durationDays} days',
                         ),
                         trailing: Text(
                           statusLabel(app.status),
