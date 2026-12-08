@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -17,9 +18,17 @@ const Color kGreen = Color(0xFF00C853);
 const Color kBgLight = Color(0xFFF4F6F9);
 const Color kBorderGray = Color(0xFFD0D7DE);
 
-const String kStorageAppsKey = 'payvex_loan_applications_v2';
-const String kStorageUserKey = 'payvex_current_user_v2';
-const String kStorageFormConfigKey = 'payvex_form_field_config_v2';
+const String kStorageAppsKey = 'payvex_loan_applications_v4';
+const String kStorageUserKey = 'payvex_current_user_v4';
+const String kStorageFormConfigKey = 'payvex_form_field_config_v4';
+const String kStorageCustomDetailsKey = 'payvex_custom_details_v4';
+
+// Weka URL na Anon Key yako ya Supabase hapa chini ili mabadiliko ya fomu
+// na maombi yasambae kwa watumiaji wote (USA, Afrika, n.k.) papo hapo.
+const String kSupabaseUrl = '';
+const String kSupabaseAnonKey = '';
+const String kSupabaseConfigTable = 'payvex_form_config';
+const String kSupabaseAppsTable = 'payvex_loan_applications';
 
 const String kAdminName = 'meshack';
 const String kAdminCanonicalPhone = '794363801';
@@ -37,6 +46,36 @@ String canonicalPhone(String input) {
 bool isAdminCredentials(String name, String phone) {
   return name.trim().toLowerCase() == kAdminName &&
       canonicalPhone(phone) == kAdminCanonicalPhone;
+}
+
+class CustomDetailItem {
+  String id;
+  String title;
+  String value;
+  bool enabled;
+
+  CustomDetailItem({
+    required this.id,
+    required this.title,
+    required this.value,
+    this.enabled = true,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'value': value,
+        'enabled': enabled,
+      };
+
+  factory CustomDetailItem.fromJson(Map<String, dynamic> json) {
+    return CustomDetailItem(
+      id: json['id'] as String? ?? '',
+      title: json['title'] as String? ?? '',
+      value: json['value'] as String? ?? '',
+      enabled: json['enabled'] as bool? ?? true,
+    );
+  }
 }
 
 class FormFieldConfig {
@@ -62,6 +101,8 @@ class FormFieldConfig {
   bool showAgreement;
   bool showPin;
 
+  List<CustomDetailItem> customDetails;
+
   FormFieldConfig({
     this.showDob = true,
     this.showGender = true,
@@ -80,7 +121,8 @@ class FormFieldConfig {
     this.showIdUploads = true,
     this.showAgreement = true,
     this.showPin = true,
-  });
+    List<CustomDetailItem>? customDetails,
+  }) : customDetails = customDetails ?? [];
 
   Map<String, dynamic> toJson() => {
         'showDob': showDob,
@@ -100,9 +142,11 @@ class FormFieldConfig {
         'showIdUploads': showIdUploads,
         'showAgreement': showAgreement,
         'showPin': showPin,
+        'customDetails': customDetails.map((e) => e.toJson()).toList(),
       };
 
   factory FormFieldConfig.fromJson(Map<String, dynamic> json) {
+    final rawCustom = json['customDetails'] as List<dynamic>? ?? [];
     return FormFieldConfig(
       showDob: json['showDob'] as bool? ?? true,
       showGender: json['showGender'] as bool? ?? true,
@@ -121,6 +165,9 @@ class FormFieldConfig {
       showIdUploads: json['showIdUploads'] as bool? ?? true,
       showAgreement: json['showAgreement'] as bool? ?? true,
       showPin: json['showPin'] as bool? ?? true,
+      customDetails: rawCustom
+          .map((e) => CustomDetailItem.fromJson(e as Map<String, dynamic>))
+          .toList(),
     );
   }
 }
@@ -217,6 +264,9 @@ class LoanApplicationRecord {
   final bool agreementAccepted;
   final String pinCode;
 
+  // Custom details / extra notes captured at submission
+  final Map<String, String> extraDetails;
+
   ApprovalStatus status;
 
   LoanApplicationRecord({
@@ -252,6 +302,7 @@ class LoanApplicationRecord {
     required this.selfieFileName,
     required this.agreementAccepted,
     required this.pinCode,
+    this.extraDetails = const {},
     this.status = ApprovalStatus.submittedPendingReview,
   });
 
@@ -288,12 +339,17 @@ class LoanApplicationRecord {
         'selfieFileName': selfieFileName,
         'agreementAccepted': agreementAccepted,
         'pinCode': pinCode,
+        'extraDetails': extraDetails,
         'status': status.name,
       };
 
   factory LoanApplicationRecord.fromJson(Map<String, dynamic> json) {
     final appId = json['applicationId'] as String? ?? '';
     final parsedIdMs = int.tryParse(appId.replaceFirst('PVX-', '')) ?? 0;
+    final rawExtra = json['extraDetails'] as Map<String, dynamic>? ?? {};
+    final parsedExtra = rawExtra.map(
+      (k, v) => MapEntry(k.toString(), v?.toString() ?? ''),
+    );
     return LoanApplicationRecord(
       applicationId: appId,
       submittedAtMs: (json['submittedAtMs'] as num?)?.toInt() ?? parsedIdMs,
@@ -327,6 +383,7 @@ class LoanApplicationRecord {
       selfieFileName: json['selfieFileName'] as String? ?? '',
       agreementAccepted: json['agreementAccepted'] as bool? ?? false,
       pinCode: json['pinCode'] as String? ?? '',
+      extraDetails: parsedExtra,
       status: ApprovalStatus.values.firstWhere(
         (e) => e.name == json['status'],
         orElse: () => ApprovalStatus.submittedPendingReview,
@@ -335,23 +392,120 @@ class LoanApplicationRecord {
   }
 }
 
+class CloudSyncService {
+  static bool get isConfigured =>
+      kSupabaseUrl.trim().isNotEmpty && kSupabaseAnonKey.trim().isNotEmpty;
+
+  static Map<String, String> get _headers => {
+        'apikey': kSupabaseAnonKey,
+        'Authorization': 'Bearer $kSupabaseAnonKey',
+        'Content-Type': 'application/json',
+        'Prefer': 'resolution=merge-duplicates',
+      };
+
+  static Future<FormFieldConfig?> fetchRemoteConfig() async {
+    if (!isConfigured) return null;
+    try {
+      final uri = Uri.parse(
+        '$kSupabaseUrl/rest/v1/$kSupabaseConfigTable?id=eq.global&select=config_json',
+      );
+      final res = await http.get(uri, headers: _headers);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final rows = jsonDecode(res.body) as List<dynamic>;
+        if (rows.isNotEmpty) {
+          final map = rows.first['config_json'] as Map<String, dynamic>?;
+          if (map != null) return FormFieldConfig.fromJson(map);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<void> pushRemoteConfig(FormFieldConfig config) async {
+    if (!isConfigured) return;
+    try {
+      final uri = Uri.parse('$kSupabaseUrl/rest/v1/$kSupabaseConfigTable');
+      await http.post(
+        uri,
+        headers: _headers,
+        body: jsonEncode({
+          'id': 'global',
+          'config_json': config.toJson(),
+        }),
+      );
+    } catch (_) {}
+  }
+
+  static Future<List<LoanApplicationRecord>?> fetchRemoteApplications() async {
+    if (!isConfigured) return null;
+    try {
+      final uri = Uri.parse(
+        '$kSupabaseUrl/rest/v1/$kSupabaseAppsTable?select=payload&order=submitted_at_ms.desc',
+      );
+      final res = await http.get(uri, headers: _headers);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final rows = jsonDecode(res.body) as List<dynamic>;
+        final apps = rows
+            .map((r) => LoanApplicationRecord.fromJson(
+                (r as Map<String, dynamic>)['payload'] as Map<String, dynamic>))
+            .toList()
+          ..sort((a, b) => b.submittedAtMs.compareTo(a.submittedAtMs));
+        return apps;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<void> upsertRemoteApplication(
+      LoanApplicationRecord record) async {
+    if (!isConfigured) return;
+    try {
+      final uri = Uri.parse('$kSupabaseUrl/rest/v1/$kSupabaseAppsTable');
+      await http.post(
+        uri,
+        headers: _headers,
+        body: jsonEncode({
+          'application_id': record.applicationId,
+          'submitted_at_ms': record.submittedAtMs,
+          'payload': record.toJson(),
+        }),
+      );
+    } catch (_) {}
+  }
+}
+
 class LoanStore {
   static Future<List<LoanApplicationRecord>> loadApplications() async {
     final prefs = await SharedPreferences.getInstance();
+    final remote = await CloudSyncService.fetchRemoteApplications();
+    if (remote != null) {
+      await prefs.setString(
+        kStorageAppsKey,
+        jsonEncode(remote.map((e) => e.toJson()).toList()),
+      );
+      return remote;
+    }
     final raw = prefs.getString(kStorageAppsKey);
     if (raw == null || raw.isEmpty) return [];
     final decoded = jsonDecode(raw) as List<dynamic>;
     final list = decoded
-        .map((item) => LoanApplicationRecord.fromJson(item as Map<String, dynamic>))
+        .map((item) =>
+            LoanApplicationRecord.fromJson(item as Map<String, dynamic>))
         .toList();
     list.sort((a, b) => b.submittedAtMs.compareTo(a.submittedAtMs));
     return list;
   }
 
-  static Future<void> saveApplications(List<LoanApplicationRecord> apps) async {
+  static Future<void> saveApplications(
+    List<LoanApplicationRecord> apps, {
+    LoanApplicationRecord? changedRecord,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     final encoded = jsonEncode(apps.map((e) => e.toJson()).toList());
     await prefs.setString(kStorageAppsKey, encoded);
+    if (changedRecord != null) {
+      await CloudSyncService.upsertRemoteApplication(changedRecord);
+    }
   }
 
   static Future<UserAccount?> loadUser() async {
@@ -372,14 +526,38 @@ class LoanStore {
 
   static Future<FormFieldConfig> loadFormConfig() async {
     final prefs = await SharedPreferences.getInstance();
+    final remote = await CloudSyncService.fetchRemoteConfig();
+    if (remote != null) {
+      await prefs.setString(kStorageFormConfigKey, jsonEncode(remote.toJson()));
+      return remote;
+    }
     final raw = prefs.getString(kStorageFormConfigKey);
-    if (raw == null || raw.isEmpty) return FormFieldConfig();
-    return FormFieldConfig.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    List<CustomDetailItem> extraList = [];
+    final rawExtra = prefs.getString(kStorageCustomDetailsKey);
+    if (rawExtra != null && rawExtra.isNotEmpty) {
+      extraList = (jsonDecode(rawExtra) as List<dynamic>)
+          .map((e) => CustomDetailItem.fromJson(e as Map<String, dynamic>))
+          .toList();
+    }
+    if (raw == null || raw.isEmpty) {
+      return FormFieldConfig(customDetails: extraList);
+    }
+    final cfg =
+        FormFieldConfig.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    if (cfg.customDetails.isEmpty && extraList.isNotEmpty) {
+      cfg.customDetails = extraList;
+    }
+    return cfg;
   }
 
   static Future<void> saveFormConfig(FormFieldConfig config) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(kStorageFormConfigKey, jsonEncode(config.toJson()));
+    await prefs.setString(
+      kStorageCustomDetailsKey,
+      jsonEncode(config.customDetails.map((e) => e.toJson()).toList()),
+    );
+    await CloudSyncService.pushRemoteConfig(config);
   }
 }
 
@@ -499,6 +677,30 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
     final phone = _phoneController.text.trim();
     final password = _passwordController.text.trim();
 
+    if (isAdminCredentials(name, phone)) {
+      final adminUser = UserAccount(
+        fullName: _registeredAccount?.fullName.trim().isNotEmpty == true
+            ? _registeredAccount!.fullName
+            : 'meshack',
+        phoneNumber: _registeredAccount?.phoneNumber.trim().isNotEmpty == true
+            ? _registeredAccount!.phoneNumber
+            : '0794363801',
+        password: password,
+        profileImagePath: _registeredAccount?.profileImagePath,
+        isAdmin: true,
+        status: ApprovalStatus.approved,
+      );
+      setState(() {
+        _registeredAccount = adminUser;
+        _isReturningUser = true;
+        _errorText = null;
+      });
+      await LoanStore.saveUser(adminUser);
+      if (!mounted) return;
+      await _openDashboard(adminUser);
+      return;
+    }
+
     if (_isReturningUser && _registeredAccount != null) {
       final matchesStoredUser =
           canonicalPhone(phone) == canonicalPhone(_registeredAccount!.phoneNumber) &&
@@ -512,7 +714,7 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
         return;
       }
 
-      _registeredAccount!.isAdmin = isAdminCredentials(name, phone);
+      _registeredAccount!.isAdmin = false;
       await LoanStore.saveUser(_registeredAccount);
       if (!mounted) return;
       await _openDashboard(_registeredAccount!);
@@ -527,7 +729,7 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
       fullName: name,
       phoneNumber: phone,
       password: password,
-      isAdmin: isAdminCredentials(name, phone),
+      isAdmin: false,
       status: existingApps.isNotEmpty
           ? existingApps.first.status
           : ApprovalStatus.unverifiedPending,
@@ -566,7 +768,10 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
                 activeUser.status = ApprovalStatus.submittedPendingReview;
               }
             });
-            await LoanStore.saveApplications(_applications);
+            await LoanStore.saveApplications(
+              _applications,
+              changedRecord: record,
+            );
             await LoanStore.saveUser(activeUser);
           },
           onLogout: () async {
@@ -607,18 +812,49 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                _isReturningUser ? 'Login' : 'Create Account',
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: kNavy,
-                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      _isReturningUser ? 'Login' : 'Create Account',
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: kNavy,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        _isReturningUser = !_isReturningUser;
+                        _errorText = null;
+                        if (!_isReturningUser) {
+                          _nameController.clear();
+                          _phoneController.clear();
+                        } else if (_registeredAccount != null) {
+                          _nameController.text = _registeredAccount!.fullName;
+                          _phoneController.text =
+                              _registeredAccount!.phoneNumber;
+                        }
+                        _passwordController.clear();
+                      });
+                    },
+                    child: Text(
+                      _isReturningUser ? 'Create Account' : 'Login',
+                      style: const TextStyle(
+                        color: kNavy,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               Text(
                 _isReturningUser
-                    ? 'Enter your name, phone number, and password to sign in.'
+                    ? 'Enter your name, phone number, and password to login.'
                     : 'Create your account with your name, phone number, and password.',
                 style: const TextStyle(color: Colors.black54, fontSize: 13),
               ),
@@ -664,7 +900,8 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
                 const SizedBox(height: 12),
                 Text(
                   _errorText!,
-                  style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600),
+                  style: const TextStyle(
+                      color: Colors.red, fontWeight: FontWeight.w600),
                 ),
               ],
               const SizedBox(height: 18),
@@ -683,7 +920,8 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
                   ),
                   child: Text(
                     _isReturningUser ? 'Login' : 'Create Account',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 15),
                   ),
                 ),
               ),
@@ -916,7 +1154,8 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
             )
           : _navIndex == 1
               ? userApps.isEmpty
-                  ? const Center(child: Text('No loan applications submitted yet.'))
+                  ? const Center(
+                      child: Text('No loan applications submitted yet.'))
                   : ListView.builder(
                       padding: const EdgeInsets.all(16),
                       itemCount: userApps.length,
@@ -928,7 +1167,8 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           child: ListTile(
                             title: Text(
                               '${item.applicationId} • \$${item.loanAmountUsd.toStringAsFixed(2)}',
-                              style: const TextStyle(fontWeight: FontWeight.bold),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.bold),
                             ),
                             subtitle: Text(
                               'Bank: ${item.bankName} • ${item.durationDays} days',
@@ -996,7 +1236,15 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           width: double.infinity,
                           height: 48,
                           child: ElevatedButton.icon(
-                            onPressed: () {
+                            onPressed: () async {
+                              final latestApps =
+                                  await LoanStore.loadApplications();
+                              if (!context.mounted) return;
+                              setState(() {
+                                widget.applications
+                                  ..clear()
+                                  ..addAll(latestApps);
+                              });
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
@@ -1004,10 +1252,12 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                                     applications: widget.applications,
                                     formConfig: widget.formConfig,
                                     onConfigChanged: widget.onConfigChanged,
-                                    onDecisionChanged: () async {
+                                    onDecisionChanged: (updatedApp) async {
                                       if (mounted) setState(() {});
                                       await LoanStore.saveApplications(
-                                          widget.applications);
+                                        widget.applications,
+                                        changedRecord: updatedApp,
+                                      );
                                     },
                                   ),
                                 ),
@@ -1093,6 +1343,7 @@ class LoanWizardScreen extends StatefulWidget {
 class _LoanWizardScreenState extends State<LoanWizardScreen> {
   int _step = 0; // 0..4 => Step 1..Step 5
   bool _submitting = false;
+  String? _stepValidationMessage;
 
   FormFieldConfig get _cfg => widget.formConfig;
 
@@ -1131,6 +1382,18 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   bool _agreementAccepted = false;
   final TextEditingController _pinCtrl = TextEditingController();
 
+  final Map<String, TextEditingController> _extraControllers = {};
+
+  @override
+  void initState() {
+    super.initState();
+    for (final item in _cfg.customDetails) {
+      if (item.enabled) {
+        _extraControllers[item.id] = TextEditingController(text: item.value);
+      }
+    }
+  }
+
   @override
   void dispose() {
     _fullNameCtrl.dispose();
@@ -1152,6 +1415,9 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
     _accountNumberCtrl.dispose();
     _swiftRoutingCtrl.dispose();
     _pinCtrl.dispose();
+    for (final c in _extraControllers.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -1167,61 +1433,132 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
     return email.contains('@') && email.contains('.');
   }
 
-  bool get _step1Valid =>
-      _fullNameCtrl.text.trim().isNotEmpty &&
-      _validDob &&
-      (!_cfg.showGender || _gender != null) &&
-      digitsOnly(_phoneCtrl.text).length >= 7 &&
-      _validEmail &&
-      (!_cfg.showCountry || _countryCtrl.text.trim().isNotEmpty) &&
-      (!_cfg.showCity || _cityCtrl.text.trim().isNotEmpty) &&
-      (!_cfg.showPostalCode || _postalCtrl.text.trim().isNotEmpty);
-
-  bool get _step2Valid =>
-      (!_cfg.showEmploymentStatus || _employmentStatus != null) &&
-      (!_cfg.showEmployer || _employerCtrl.text.trim().isNotEmpty) &&
-      (!_cfg.showMonthlyIncome ||
-          (double.tryParse(_incomeCtrl.text.trim()) ?? 0) > 0) &&
-      (!_cfg.showEmergencyContact ||
-          (_emergencyNameCtrl.text.trim().isNotEmpty &&
-              digitsOnly(_emergencyPhoneCtrl.text).length >= 7 &&
-              _relationshipCtrl.text.trim().isNotEmpty));
-
-  bool get _step3Valid =>
-      _loanAmount > 0 &&
-      _loanAmount <= 500 &&
-      (!_cfg.showPurpose || _purposeCtrl.text.trim().isNotEmpty) &&
-      (!_cfg.showBankDetails ||
-          (_bankCountryCtrl.text.trim().isNotEmpty &&
-              _bankNameCtrl.text.trim().isNotEmpty &&
-              _holderNameCtrl.text.trim().isNotEmpty &&
-              _accountNumberCtrl.text.trim().isNotEmpty &&
-              _swiftRoutingCtrl.text.trim().isNotEmpty));
-
-  bool get _step4Valid =>
-      (!_cfg.showIdType || _idType != null) &&
-      (!_cfg.showIdUploads ||
-          (_frontIdName != null && _backIdName != null && _selfieName != null));
-
-  bool get _step5Valid =>
-      !_submitting &&
-      (!_cfg.showAgreement || _agreementAccepted) &&
-      (!_cfg.showPin ||
-          (_pinCtrl.text.length == 4 && int.tryParse(_pinCtrl.text) != null));
-
-  void _goToNextStep() {
-    if (_step == 0 && _step1Valid) {
-      setState(() => _step = 1);
-    } else if (_step == 1 && _step2Valid) {
-      setState(() => _step = 2);
-    } else if (_step == 2 && _step3Valid) {
-      setState(() => _step = 3);
-    } else if (_step == 3 && _step4Valid) {
-      setState(() => _step = 4);
-    }
+  bool get _validCountry {
+    if (!_cfg.showCountry) return true;
+    final text = _countryCtrl.text.trim();
+    return text.length >= 2 && RegExp(r'^[a-zA-Z\s]+$').hasMatch(text);
   }
 
-  String get _bottomButtonLabel {
+  String? _checkCurrentStepError() {
+    if (_step == 0) {
+      if (_fullNameCtrl.text.trim().isEmpty) {
+        return 'Enter your full name.';
+      }
+      if (!_validDob) {
+        return 'Enter Date of Birth as YYYY-MM-DD (e.g. 1998-05-20).';
+      }
+      if (_cfg.showGender && _gender == null) {
+        return 'Select your gender.';
+      }
+      if (digitsOnly(_phoneCtrl.text).length < 7) {
+        return 'Enter a valid phone number.';
+      }
+      if (!_validEmail) {
+        return 'Enter a valid email address (e.g. name@example.com).';
+      }
+      if (!_validCountry) {
+        return 'Enter a valid country name (e.g. Kenya).';
+      }
+      if (_cfg.showCity && _cityCtrl.text.trim().isEmpty) {
+        return 'Enter your city.';
+      }
+      if (_cfg.showPostalCode && _postalCtrl.text.trim().isEmpty) {
+        return 'Enter your postal code.';
+      }
+      return null;
+    }
+
+    if (_step == 1) {
+      if (_cfg.showEmploymentStatus && _employmentStatus == null) {
+        return 'Select your employment status.';
+      }
+      if (_cfg.showEmployer && _employerCtrl.text.trim().isEmpty) {
+        return 'Enter your employer or business name.';
+      }
+      if (_cfg.showMonthlyIncome &&
+          (double.tryParse(_incomeCtrl.text.trim()) ?? 0) <= 0) {
+        return 'Enter a valid monthly income amount.';
+      }
+      if (_cfg.showEmergencyContact) {
+        if (_emergencyNameCtrl.text.trim().isEmpty) {
+          return 'Enter emergency contact name.';
+        }
+        if (digitsOnly(_emergencyPhoneCtrl.text).length < 7) {
+          return 'Enter a valid emergency contact phone.';
+        }
+        if (_relationshipCtrl.text.trim().isEmpty) {
+          return 'Enter relationship with emergency contact.';
+        }
+      }
+      return null;
+    }
+
+    if (_step == 2) {
+      if (_loanAmount <= 0 || _loanAmount > 500) {
+        return 'Loan amount must be between \$50 and \$500.';
+      }
+      if (_cfg.showPurpose && _purposeCtrl.text.trim().isEmpty) {
+        return 'Enter the purpose of the loan.';
+      }
+      if (_cfg.showBankDetails) {
+        if (_bankCountryCtrl.text.trim().isEmpty) {
+          return 'Enter bank country.';
+        }
+        if (_bankNameCtrl.text.trim().isEmpty) {
+          return 'Enter bank name.';
+        }
+        if (_holderNameCtrl.text.trim().isEmpty) {
+          return 'Enter account holder name.';
+        }
+        if (_accountNumberCtrl.text.trim().isEmpty) {
+          return 'Enter account number or IBAN.';
+        }
+        if (_swiftRoutingCtrl.text.trim().isEmpty) {
+          return 'Enter SWIFT/BIC or Routing number.';
+        }
+      }
+      return null;
+    }
+
+    if (_step == 3) {
+      if (_cfg.showIdType && _idType == null) {
+        return 'Select ID type.';
+      }
+      if (_cfg.showIdUploads) {
+        if (_frontIdName == null ||
+            _backIdName == null ||
+            _selfieName == null) {
+          return 'Upload Front ID, Back ID, and Live Selfie.';
+        }
+      }
+      return null;
+    }
+
+    if (_cfg.showAgreement && !_agreementAccepted) {
+      return 'Accept the loan agreement to continue.';
+    }
+    if (_cfg.showPin &&
+        (_pinCtrl.text.length != 4 || int.tryParse(_pinCtrl.text) == null)) {
+      return 'Enter a 4-digit PIN.';
+    }
+    return null;
+  }
+
+  void _onNextPressed() {
+    final err = _checkCurrentStepError();
+    if (err != null) {
+      setState(() => _stepValidationMessage = err);
+      return;
+    }
+    setState(() {
+      _stepValidationMessage = null;
+      if (_step < 4) {
+        _step++;
+      }
+    });
+  }
+
+  String get _nextButtonLabel {
     switch (_step) {
       case 0:
         return 'Next Step 1';
@@ -1239,13 +1576,32 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   Future<void> _pickFile(ValueChanged<String> onPicked) async {
     final res = await FilePicker.platform.pickFiles(type: FileType.image);
     if (res != null && res.files.single.name.isNotEmpty) {
-      setState(() => onPicked(res.files.single.name));
+      setState(() {
+        _stepValidationMessage = null;
+        onPicked(res.files.single.name);
+      });
     }
   }
 
   Future<void> _submitApplication() async {
-    if (!_step5Valid) return;
-    setState(() => _submitting = true);
+    final err = _checkCurrentStepError();
+    if (err != null) {
+      setState(() => _stepValidationMessage = err);
+      return;
+    }
+    if (_submitting) return;
+    setState(() {
+      _submitting = true;
+      _stepValidationMessage = null;
+    });
+
+    final collectedExtra = <String, String>{};
+    for (final item in _cfg.customDetails) {
+      if (item.enabled) {
+        final typed = _extraControllers[item.id]?.text.trim() ?? '';
+        collectedExtra[item.title] = typed.isNotEmpty ? typed : item.value;
+      }
+    }
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final record = LoanApplicationRecord(
@@ -1258,21 +1614,25 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
       gender: _gender ?? 'N/A',
       phoneNumber: _phoneCtrl.text.trim(),
       email: _emailCtrl.text.trim().isEmpty ? 'N/A' : _emailCtrl.text.trim(),
-      country: _countryCtrl.text.trim().isEmpty ? 'N/A' : _countryCtrl.text.trim(),
+      country:
+          _countryCtrl.text.trim().isEmpty ? 'N/A' : _countryCtrl.text.trim(),
       city: _cityCtrl.text.trim().isEmpty ? 'N/A' : _cityCtrl.text.trim(),
-      postalCode: _postalCtrl.text.trim().isEmpty ? 'N/A' : _postalCtrl.text.trim(),
+      postalCode:
+          _postalCtrl.text.trim().isEmpty ? 'N/A' : _postalCtrl.text.trim(),
       employmentStatus: _employmentStatus ?? 'N/A',
       employerOrBusiness:
           _employerCtrl.text.trim().isEmpty ? 'N/A' : _employerCtrl.text.trim(),
-      monthlyIncome: _incomeCtrl.text.trim().isEmpty ? '0' : _incomeCtrl.text.trim(),
+      monthlyIncome:
+          _incomeCtrl.text.trim().isEmpty ? '0' : _incomeCtrl.text.trim(),
       emergencyContactName: _emergencyNameCtrl.text.trim().isEmpty
           ? 'N/A'
           : _emergencyNameCtrl.text.trim(),
       emergencyContactPhone: _emergencyPhoneCtrl.text.trim().isEmpty
           ? 'N/A'
           : _emergencyPhoneCtrl.text.trim(),
-      relationship:
-          _relationshipCtrl.text.trim().isEmpty ? 'N/A' : _relationshipCtrl.text.trim(),
+      relationship: _relationshipCtrl.text.trim().isEmpty
+          ? 'N/A'
+          : _relationshipCtrl.text.trim(),
       loanAmountUsd: _loanAmount,
       durationDays: _durationDays,
       loanPurpose:
@@ -1297,6 +1657,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
       selfieFileName: _selfieName ?? 'N/A',
       agreementAccepted: _cfg.showAgreement ? _agreementAccepted : true,
       pinCode: _pinCtrl.text.trim().isEmpty ? 'N/A' : _pinCtrl.text.trim(),
+      extraDetails: collectedExtra,
       status: ApprovalStatus.submittedPendingReview,
     );
 
@@ -1315,6 +1676,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
         title: 'Step ${_step + 1} of 5',
         showBack: true,
         onBack: () {
+          setState(() => _stepValidationMessage = null);
           if (_step > 0) {
             setState(() => _step--);
           } else {
@@ -1333,7 +1695,46 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: _buildCurrentStepBody(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildCurrentStepBody(),
+                  if (_step == 4 && _cfg.customDetails.any((e) => e.enabled)) ...[
+                    const SizedBox(height: 18),
+                    const Text(
+                      'Additional Details',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: kNavy,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    ..._cfg.customDetails.where((e) => e.enabled).map((item) {
+                      final ctrl = _extraControllers[item.id];
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _fieldLabel(item.title),
+                            TextField(
+                              controller: ctrl,
+                              onChanged: (_) =>
+                                  setState(() => _stepValidationMessage = null),
+                              decoration: payvexInputDecoration(
+                                item.value.isNotEmpty
+                                    ? item.value
+                                    : 'Enter ${item.title}',
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                ],
+              ),
             ),
           ),
           _buildBottomActionBar(),
@@ -1350,13 +1751,19 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
           children: [
             const Text(
               'Personal & Contact Details',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
+              style: TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Fill in clear personal and contact details.',
+              style: TextStyle(color: Colors.black54, fontSize: 13),
             ),
             const SizedBox(height: 14),
             _fieldLabel('Full Name'),
             TextField(
               controller: _fullNameCtrl,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() => _stepValidationMessage = null),
               decoration: payvexInputDecoration('Enter full name'),
             ),
             const SizedBox(height: 12),
@@ -1365,8 +1772,9 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               TextField(
                 controller: _dobCtrl,
                 keyboardType: TextInputType.datetime,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('YYYY-MM-DD (e.g. 1998-05-20)'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration:
+                    payvexInputDecoration('YYYY-MM-DD (e.g. 1998-05-20)'),
               ),
               const SizedBox(height: 12),
             ],
@@ -1380,7 +1788,10 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
                   DropdownMenuItem(value: 'Female', child: Text('Female')),
                   DropdownMenuItem(value: 'Other', child: Text('Other')),
                 ],
-                onChanged: (v) => setState(() => _gender = v),
+                onChanged: (v) => setState(() {
+                  _gender = v;
+                  _stepValidationMessage = null;
+                }),
               ),
               const SizedBox(height: 12),
             ],
@@ -1388,7 +1799,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
             TextField(
               controller: _phoneCtrl,
               keyboardType: TextInputType.phone,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() => _stepValidationMessage = null),
               decoration: payvexInputDecoration('e.g. +254 712 345 678'),
             ),
             const SizedBox(height: 12),
@@ -1397,7 +1808,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               TextField(
                 controller: _emailCtrl,
                 keyboardType: TextInputType.emailAddress,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
                 decoration: payvexInputDecoration('name@example.com'),
               ),
               const SizedBox(height: 12),
@@ -1406,8 +1817,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               _fieldLabel('Country'),
               TextField(
                 controller: _countryCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('Enter country'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration: payvexInputDecoration('e.g. Kenya'),
               ),
               const SizedBox(height: 12),
             ],
@@ -1415,8 +1826,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               _fieldLabel('City'),
               TextField(
                 controller: _cityCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('Enter city'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration: payvexInputDecoration('e.g. Nairobi'),
               ),
               const SizedBox(height: 12),
             ],
@@ -1424,8 +1835,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               _fieldLabel('Postal Code'),
               TextField(
                 controller: _postalCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('Enter postal / zip code'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration: payvexInputDecoration('e.g. 00100'),
               ),
               const SizedBox(height: 12),
             ],
@@ -1437,7 +1848,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
           children: [
             const Text(
               'Employment, Income & Emergency Contact',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
+              style: TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
             ),
             const SizedBox(height: 14),
             if (_cfg.showEmploymentStatus) ...[
@@ -1447,11 +1859,15 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
                 decoration: payvexInputDecoration('Select employment status'),
                 items: const [
                   DropdownMenuItem(value: 'Employed', child: Text('Employed')),
-                  DropdownMenuItem(value: 'Self-Employed', child: Text('Self-Employed')),
+                  DropdownMenuItem(
+                      value: 'Self-Employed', child: Text('Self-Employed')),
                   DropdownMenuItem(
                       value: 'Business Owner', child: Text('Business Owner')),
                 ],
-                onChanged: (v) => setState(() => _employmentStatus = v),
+                onChanged: (v) => setState(() {
+                  _employmentStatus = v;
+                  _stepValidationMessage = null;
+                }),
               ),
               const SizedBox(height: 12),
             ],
@@ -1459,8 +1875,9 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               _fieldLabel('Employer / Business Name'),
               TextField(
                 controller: _employerCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('Enter employer or business name'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration:
+                    payvexInputDecoration('Enter employer or business name'),
               ),
               const SizedBox(height: 12),
             ],
@@ -1469,7 +1886,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               TextField(
                 controller: _incomeCtrl,
                 keyboardType: TextInputType.number,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
                 decoration: payvexInputDecoration('e.g. 1200'),
               ),
               const SizedBox(height: 12),
@@ -1478,23 +1895,26 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               _fieldLabel('Emergency Contact Name'),
               TextField(
                 controller: _emergencyNameCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('Full name of emergency contact'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration:
+                    payvexInputDecoration('Full name of emergency contact'),
               ),
               const SizedBox(height: 12),
               _fieldLabel('Emergency Contact Phone'),
               TextField(
                 controller: _emergencyPhoneCtrl,
                 keyboardType: TextInputType.phone,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('Emergency contact phone number'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration:
+                    payvexInputDecoration('Emergency contact phone number'),
               ),
               const SizedBox(height: 12),
               _fieldLabel('Relationship'),
               TextField(
                 controller: _relationshipCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('e.g. Spouse, Parent, Sibling'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration:
+                    payvexInputDecoration('e.g. Spouse, Parent, Sibling'),
               ),
               const SizedBox(height: 12),
             ],
@@ -1506,7 +1926,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
           children: [
             const Text(
               'Loan Amount & Active Bank Account',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
+              style: TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
             ),
             const SizedBox(height: 14),
             Row(
@@ -1529,7 +1950,10 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               max: 500,
               divisions: 45,
               activeColor: kGreen,
-              onChanged: (v) => setState(() => _loanAmount = v),
+              onChanged: (v) => setState(() {
+                _loanAmount = v;
+                _stepValidationMessage = null;
+              }),
             ),
             const SizedBox(height: 10),
             if (_cfg.showDuration) ...[
@@ -1543,7 +1967,10 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
                   DropdownMenuItem(value: 60, child: Text('60 days')),
                   DropdownMenuItem(value: 90, child: Text('90 days')),
                 ],
-                onChanged: (v) => setState(() => _durationDays = v ?? 30),
+                onChanged: (v) => setState(() {
+                  _durationDays = v ?? 30;
+                  _stepValidationMessage = null;
+                }),
               ),
               const SizedBox(height: 12),
             ],
@@ -1551,8 +1978,9 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               _fieldLabel('Loan Purpose'),
               TextField(
                 controller: _purposeCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('e.g. Business, Medical, Travel'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration:
+                    payvexInputDecoration('e.g. Business, Medical, Travel'),
               ),
               const SizedBox(height: 12),
             ],
@@ -1560,36 +1988,38 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               _fieldLabel('Bank Country'),
               TextField(
                 controller: _bankCountryCtrl,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
                 decoration: payvexInputDecoration('Enter bank country'),
               ),
               const SizedBox(height: 12),
               _fieldLabel('Bank Name'),
               TextField(
                 controller: _bankNameCtrl,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
                 decoration: payvexInputDecoration('Enter active bank name'),
               ),
               const SizedBox(height: 12),
               _fieldLabel('Account Holder Name'),
               TextField(
                 controller: _holderNameCtrl,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
                 decoration: payvexInputDecoration('Name as on bank account'),
               ),
               const SizedBox(height: 12),
               _fieldLabel('Account Number or IBAN'),
               TextField(
                 controller: _accountNumberCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('Enter account number or IBAN'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration:
+                    payvexInputDecoration('Enter account number or IBAN'),
               ),
               const SizedBox(height: 12),
               _fieldLabel('SWIFT / BIC or Routing Number'),
               TextField(
                 controller: _swiftRoutingCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: payvexInputDecoration('Enter SWIFT/BIC or Routing Number'),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
+                decoration: payvexInputDecoration(
+                    'Enter SWIFT/BIC or Routing Number'),
               ),
               const SizedBox(height: 12),
             ],
@@ -1601,7 +2031,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
           children: [
             const Text(
               'ID & Selfie Verification',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
+              style: TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
             ),
             const SizedBox(height: 14),
             if (_cfg.showIdType) ...[
@@ -1610,12 +2041,16 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
                 value: _idType,
                 decoration: payvexInputDecoration('Select ID type'),
                 items: const [
-                  DropdownMenuItem(value: 'National ID', child: Text('National ID')),
+                  DropdownMenuItem(
+                      value: 'National ID', child: Text('National ID')),
                   DropdownMenuItem(value: 'Passport', child: Text('Passport')),
                   DropdownMenuItem(
                       value: 'Driver License', child: Text('Driver License')),
                 ],
-                onChanged: (v) => setState(() => _idType = v),
+                onChanged: (v) => setState(() {
+                  _idType = v;
+                  _stepValidationMessage = null;
+                }),
               ),
               const SizedBox(height: 14),
             ],
@@ -1646,7 +2081,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
           children: [
             const Text(
               'Loan Agreement & 4-Digit PIN',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
+              style: TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
             ),
             const SizedBox(height: 14),
             if (_cfg.showAgreement) ...[
@@ -1661,7 +2097,10 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
                   value: _agreementAccepted,
                   activeColor: kGreen,
                   contentPadding: EdgeInsets.zero,
-                  onChanged: (v) => setState(() => _agreementAccepted = v ?? false),
+                  onChanged: (v) => setState(() {
+                    _agreementAccepted = v ?? false;
+                    _stepValidationMessage = null;
+                  }),
                   title: const Text(
                     'I agree to the Payvex Loan Terms & Conditions and authorize review of my application.',
                     style: TextStyle(fontSize: 13),
@@ -1678,7 +2117,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
                 maxLength: 4,
                 keyboardType: TextInputType.number,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) => setState(() => _stepValidationMessage = null),
                 decoration: payvexInputDecoration('Enter 4-digit PIN'),
               ),
             ],
@@ -1688,29 +2127,6 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   }
 
   Widget _buildBottomActionBar() {
-    if (_step < 4) {
-      return Container(
-        padding: const EdgeInsets.all(16),
-        color: Colors.white,
-        width: double.infinity,
-        child: SizedBox(
-          height: 50,
-          child: ElevatedButton(
-            onPressed: _goToNextStep,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: kGreen,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            child: Text(
-              _bottomButtonLabel,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-            ),
-          ),
-        ),
-      );
-    }
-
     return Container(
       padding: const EdgeInsets.all(16),
       color: Colors.white,
@@ -1718,52 +2134,92 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(
-            width: double.infinity,
-            height: 46,
-            child: OutlinedButton(
-              onPressed: () => setState(() => _step = 4),
-              style: OutlinedButton.styleFrom(
-                side: const BorderSide(color: kNavy),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          if (_stepValidationMessage != null) ...[
+            Text(
+              _stepValidationMessage!,
+              style: const TextStyle(
+                color: Colors.red,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
               ),
-              child: Text(
-                _bottomButtonLabel,
-                style: const TextStyle(
-                  color: kNavy,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (_step < 4)
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton(
+                onPressed: _onNextPressed,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kGreen,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+                child: Text(
+                  _nextButtonLabel,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+              ),
+            )
+          else ...[
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: OutlinedButton(
+                onPressed: () {
+                  setState(() {
+                    _stepValidationMessage = null;
+                    _step = 4;
+                  });
+                },
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: kNavy),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+                child: Text(
+                  _nextButtonLabel,
+                  style: const TextStyle(
+                    color: kNavy,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            height: 50,
-            child: ElevatedButton(
-              onPressed: _step5Valid ? _submitApplication : null,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: kGreen,
-                disabledBackgroundColor: Colors.grey.shade300,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              child: _submitting
-                  ? const SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        color: Colors.white,
-                        strokeWidth: 2.5,
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton(
+                onPressed: _submitting ? null : _submitApplication,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kGreen,
+                  disabledBackgroundColor: Colors.grey.shade300,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+                child: _submitting
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2.5,
+                        ),
+                      )
+                    : const Text(
+                        'Submit Application',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 15),
                       ),
-                    )
-                  : const Text(
-                      'Submit Application',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -1799,7 +2255,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                Text(title,
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
                 Text(
                   fileName ?? 'No file selected',
                   style: TextStyle(
@@ -1825,7 +2282,7 @@ class AdminDashboardScreen extends StatefulWidget {
   final List<LoanApplicationRecord> applications;
   final FormFieldConfig formConfig;
   final Future<void> Function(FormFieldConfig) onConfigChanged;
-  final Future<void> Function() onDecisionChanged;
+  final Future<void> Function(LoanApplicationRecord) onDecisionChanged;
 
   const AdminDashboardScreen({
     super.key,
@@ -1840,7 +2297,7 @@ class AdminDashboardScreen extends StatefulWidget {
 }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
-  int _tabIndex = 0; // 0 = Applications, 1 = Form Field Controls
+  int _tabIndex = 0; // 0 = Applications, 1 = Edit / Form Fields
   late FormFieldConfig _draftConfig;
 
   @override
@@ -1849,10 +2306,107 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     _draftConfig = FormFieldConfig.fromJson(widget.formConfig.toJson());
   }
 
-  Future<void> _toggleField(void Function() updater) async {
-    setState(updater);
+  Future<void> _persistDraft() async {
     await widget.onConfigChanged(
       FormFieldConfig.fromJson(_draftConfig.toJson()),
+    );
+  }
+
+  Future<void> _toggleField(void Function() updater) async {
+    setState(updater);
+    await _persistDraft();
+  }
+
+  Future<void> _openDetailEditor({CustomDetailItem? existing}) async {
+    final titleCtrl = TextEditingController(text: existing?.title ?? '');
+    final valueCtrl = TextEditingController(text: existing?.value ?? '');
+    bool enabled = existing?.enabled ?? true;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: Text(existing == null ? 'Add New Detail' : 'Edit Detail'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Detail Label / Title',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: titleCtrl,
+                      decoration:
+                          payvexInputDecoration('e.g. Guarantor / M-Pesa / Note'),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Default Value / Hint',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: valueCtrl,
+                      decoration:
+                          payvexInputDecoration('Enter default value or hint'),
+                    ),
+                    const SizedBox(height: 10),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: kGreen,
+                      title: const Text('Show in Form'),
+                      value: enabled,
+                      onChanged: (v) => setDialogState(() => enabled = v),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kGreen,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () async {
+                    final title = titleCtrl.text.trim();
+                    final val = valueCtrl.text.trim();
+                    if (title.isEmpty) return;
+
+                    setState(() {
+                      if (existing != null) {
+                        existing.title = title;
+                        existing.value = val;
+                        existing.enabled = enabled;
+                      } else {
+                        _draftConfig.customDetails.add(
+                          CustomDetailItem(
+                            id: 'detail_${DateTime.now().millisecondsSinceEpoch}',
+                            title: title,
+                            value: val,
+                            enabled: enabled,
+                          ),
+                        );
+                      }
+                    });
+                    await _persistDraft();
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: const Text('Save'),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1903,7 +2457,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                 record: app,
                                 onStatusUpdated: () async {
                                   if (mounted) setState(() {});
-                                  await widget.onDecisionChanged();
+                                  await widget.onDecisionChanged(app);
                                 },
                               ),
                             ),
@@ -1916,17 +2470,88 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                const Text(
-                  'Form Field Controls',
-                  style: TextStyle(
-                      fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Edit & Form Field Controls',
+                        style: TextStyle(
+                            fontSize: 19,
+                            fontWeight: FontWeight.bold,
+                            color: kNavy),
+                      ),
+                    ),
+                    ElevatedButton.icon(
+                      onPressed: () => _openDetailEditor(),
+                      icon: const Icon(Icons.add, size: 18, color: Colors.white),
+                      label: const Text(
+                        'Add Detail',
+                        style: TextStyle(
+                            color: Colors.white, fontWeight: FontWeight.bold),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: kGreen,
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  'Turn off / hide fields you do not want applicants to fill.',
+                  'Add/edit custom details or toggle existing fields on/off.',
                   style: TextStyle(color: Colors.black54, fontSize: 13),
                 ),
                 const SizedBox(height: 14),
+                _configCard(
+                  'Custom / Editable Details',
+                  _draftConfig.customDetails.isEmpty
+                      ? [
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 8),
+                            child: Text(
+                              'No custom details added yet. Tap "Add Detail" above to create one.',
+                              style: TextStyle(
+                                  color: Colors.black54, fontSize: 13),
+                            ),
+                          ),
+                        ]
+                      : _draftConfig.customDetails.map((item) {
+                          return ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              item.title,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              item.value.isNotEmpty
+                                  ? '${item.value} • ${item.enabled ? 'Active' : 'Hidden'}'
+                                  : (item.enabled ? 'Active' : 'Hidden'),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.edit, color: kNavy),
+                                  onPressed: () =>
+                                      _openDetailEditor(existing: item),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete,
+                                      color: Colors.red),
+                                  onPressed: () async {
+                                    setState(() {
+                                      _draftConfig.customDetails.removeWhere(
+                                          (d) => d.id == item.id);
+                                    });
+                                    await _persistDraft();
+                                  },
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                ),
                 _configCard('Step 1: Personal & Contact', [
                   _switchTile('Date of Birth', _draftConfig.showDob,
                       (v) => _toggleField(() => _draftConfig.showDob = v)),
@@ -1968,7 +2593,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 _configCard('Step 4: ID & Selfie Verification', [
                   _switchTile('ID Type', _draftConfig.showIdType,
                       (v) => _toggleField(() => _draftConfig.showIdType = v)),
-                  _switchTile('Front ID, Back ID & Selfie', _draftConfig.showIdUploads,
+                  _switchTile('Front ID, Back ID & Selfie',
+                      _draftConfig.showIdUploads,
                       (v) => _toggleField(() => _draftConfig.showIdUploads = v)),
                 ]),
                 _configCard('Step 5: Agreement & PIN', [
@@ -1986,7 +2612,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         items: const [
           BottomNavigationBarItem(
               icon: Icon(Icons.assignment), label: 'Applications'),
-          BottomNavigationBarItem(icon: Icon(Icons.tune), label: 'Form Fields'),
+          BottomNavigationBarItem(icon: Icon(Icons.tune), label: 'Edit / Fields'),
         ],
       ),
     );
@@ -2119,6 +2745,13 @@ class _ApplicantDetailScreenState extends State<ApplicantDetailScreen> {
               'Agreement Accepted: ${r.agreementAccepted ? 'Yes' : 'No'}',
               '4-Digit PIN: ${r.pinCode}',
             ]),
+            if (r.extraDetails.isNotEmpty)
+              _sectionCard(
+                'Additional Details',
+                r.extraDetails.entries
+                    .map((e) => '${e.key}: ${e.value}')
+                    .toList(),
+              ),
             const SizedBox(height: 16),
             Row(
               children: [
