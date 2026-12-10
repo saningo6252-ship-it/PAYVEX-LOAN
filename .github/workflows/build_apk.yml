@@ -52,6 +52,22 @@ jobs:
             cp /tmp/backup_project/pubspec.yaml pubspec.yaml
           fi
 
+      - name: Set compileSdk and targetSdk to 36
+        run: |
+          python3 -c '
+          from pathlib import Path
+          import re
+
+          for p in Path("android").rglob("build.gradle*"):
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              txt = txt.replace("lutter.", "flutter.").replace("lutter", "flutter")
+              txt = re.sub(r"compileSdk\s*=?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
+              txt = re.sub(r"compileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
+              txt = re.sub(r"targetSdk\s*=?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk = 36", txt)
+              txt = re.sub(r"targetSdkVersion\s+(?:flutter\.targetSdkVersion|\d+)", "targetSdkVersion 36", txt)
+              p.write_text(txt, encoding="utf-8")
+          '
+
       - name: Install dependencies
         run: flutter pub get
 
