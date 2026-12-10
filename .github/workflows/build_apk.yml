@@ -34,16 +34,15 @@ jobs:
           rm -rf "$WORKDIR"
           flutter create -t app --platforms=android --project-name payvex_loan --org com.payvex "$WORKDIR"
 
-          if [ -f "pubspec.yaml" ]; then
-            cp pubspec.yaml "$WORKDIR/pubspec.yaml"
+          cd "$WORKDIR"
+          flutter pub add file_picker shared_preferences
+
+          if [ -f "$GITHUB_WORKSPACE/lib/main.dart" ]; then
+            cp "$GITHUB_WORKSPACE/lib/main.dart" "$WORKDIR/lib/main.dart"
           fi
-          if [ -d "lib" ]; then
-            rm -rf "$WORKDIR/lib"
-            cp -r lib "$WORKDIR/lib"
-          fi
-          if [ -d "assets" ]; then
+          if [ -d "$GITHUB_WORKSPACE/assets" ]; then
             rm -rf "$WORKDIR/assets"
-            cp -r assets "$WORKDIR/assets"
+            cp -r "$GITHUB_WORKSPACE/assets" "$WORKDIR/assets"
           fi
 
           python3 -c '
@@ -60,7 +59,6 @@ jobs:
               p.write_text(txt, encoding="utf-8")
           '
 
-          cd "$WORKDIR"
           flutter pub get
           flutter build apk --release
 
