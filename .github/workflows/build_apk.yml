@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - master
   workflow_dispatch:
 
 jobs:
@@ -23,30 +24,22 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.24.5"
           channel: stable
           cache: true
 
-      - name: Ensure Android project exists
+      - name: Fix Gradle flutter typo
         run: |
-          if [ ! -f "android/app/src/main/AndroidManifest.xml" ]; then
-            flutter create --platforms=android --project-name payvex_loan --org com.payvex .
-          fi
-
-      - name: Configure Android compileSdk 35
-        run: |
-          if [ -f "android/app/build.gradle" ]; then
-            sed -i 's/compileSdk = [0-9]*/compileSdk = 35/g; s/compileSdkVersion [0-9]*/compileSdkVersion 35/g' android/app/build.gradle
-          fi
-          if [ -f "android/app/build.gradle.kts" ]; then
-            sed -i 's/compileSdk = [0-9]*/compileSdk = 35/g' android/app/build.gradle.kts
-          fi
+          python3 -c '
+          from pathlib import Path
+          for p in Path("android").rglob("build.gradle*"):
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              fixed = txt.replace("lutter.", "flutter.").replace("lutter", "flutter")
+              if fixed != txt:
+                  p.write_text(fixed, encoding="utf-8")
+          '
 
       - name: Install dependencies
         run: flutter pub get
-
-      - name: Generate launcher icons
-        run: dart run flutter_launcher_icons
 
       - name: Build release APK
         run: flutter build apk --release
@@ -55,4 +48,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: payvex-loan-release-apk
-          path: build/app/outputs/apk/release/app-release.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
