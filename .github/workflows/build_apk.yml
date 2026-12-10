@@ -27,7 +27,7 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Build release APK in clean Flutter project
+      - name: Build release APK
         run: |
           set -e
           WORKDIR="/tmp/payvex_build"
@@ -49,17 +49,19 @@ jobs:
           from pathlib import Path
           import re
 
-          for p in Path("/tmp/payvex_build/android").rglob("build.gradle*"):
-              txt = p.read_text(encoding="utf-8", errors="ignore")
-              txt = txt.replace("lutter.", "flutter.").replace("lutter", "flutter")
-              txt = re.sub(r"compileSdk\s*=?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
-              txt = re.sub(r"compileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
-              txt = re.sub(r"targetSdk\s*=?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk = 36", txt)
-              txt = re.sub(r"targetSdkVersion\s+(?:flutter\.targetSdkVersion|\d+)", "targetSdkVersion 36", txt)
-              p.write_text(txt, encoding="utf-8")
+          app_gradle = Path("/tmp/payvex_build/android/app/build.gradle")
+          if app_gradle.exists():
+              txt = app_gradle.read_text(encoding="utf-8", errors="ignore")
+              txt = txt.replace("lutter.", "flutter.")
+              txt = re.sub(r"\bcompileSdk\s*=?\s*flutter\.compileSdkVersion", "compileSdk = 36", txt)
+              txt = re.sub(r"\bcompileSdk\s*=?\s*\d+", "compileSdk = 36", txt)
+              txt = re.sub(r"\bcompileSdkVersion\s+flutter\.compileSdkVersion", "compileSdkVersion 36", txt)
+              txt = re.sub(r"\bcompileSdkVersion\s+\d+", "compileSdkVersion 36", txt)
+              txt = re.sub(r"\btargetSdk\s*=?\s*flutter\.targetSdkVersion", "targetSdk = 36", txt)
+              txt = re.sub(r"\btargetSdk\s*=?\s*\d+", "targetSdk = 36", txt)
+              app_gradle.write_text(txt, encoding="utf-8")
           '
 
-          flutter pub get
           flutter build apk --release
 
           mkdir -p "$GITHUB_WORKSPACE/build/app/outputs/flutter-apk"
