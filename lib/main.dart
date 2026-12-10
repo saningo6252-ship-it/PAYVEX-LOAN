@@ -18,14 +18,12 @@ const Color kGreen = Color(0xFF00C853);
 const Color kBgLight = Color(0xFFF4F6F9);
 const Color kBorderGray = Color(0xFFD0D7DE);
 
-const String kStorageAppsKey = 'payvex_loan_applications_v7';
-const String kStorageUsersKey = 'payvex_accounts_registry_v7';
-const String kStorageUserKey = 'payvex_current_user_v7';
-const String kStorageFormConfigKey = 'payvex_form_field_config_v7';
-const String kStorageCustomDetailsKey = 'payvex_custom_details_v7';
+const String kStorageAppsKey = 'payvex_loan_applications_v8';
+const String kStorageUsersKey = 'payvex_accounts_registry_v8';
+const String kStorageUserKey = 'payvex_current_user_v8';
+const String kStorageFormConfigKey = 'payvex_form_field_config_v8';
+const String kStorageCustomDetailsKey = 'payvex_custom_details_v8';
 
-// Weka URL na Anon Key yako ya Supabase hapa chini ili mabadiliko ya fomu,
-// referral link, na maombi yasambae kwa watumiaji wote muda wowote.
 const String kSupabaseUrl = '';
 const String kSupabaseAnonKey = '';
 const String kSupabaseConfigTable = 'payvex_form_config';
@@ -320,7 +318,6 @@ class LoanApplicationRecord {
   final String accountName;
   final String accountPhone;
 
-  // Step 1
   final String fullName;
   final String dateOfBirth;
   final String gender;
@@ -330,7 +327,6 @@ class LoanApplicationRecord {
   final String city;
   final String postalCode;
 
-  // Step 2
   final String employmentStatus;
   final String employerOrBusiness;
   final String monthlyIncome;
@@ -338,7 +334,6 @@ class LoanApplicationRecord {
   final String emergencyContactPhone;
   final String relationship;
 
-  // Step 3
   final double loanAmountUsd;
   final int durationDays;
   final String loanPurpose;
@@ -348,13 +343,11 @@ class LoanApplicationRecord {
   final String accountNumberOrIban;
   final String swiftOrRouting;
 
-  // Step 4
   final String idType;
   final String frontIdFileName;
   final String backIdFileName;
   final String selfieFileName;
 
-  // Step 5
   final bool agreementAccepted;
   final String pinCode;
 
@@ -918,7 +911,6 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
       return;
     }
 
-    // Create Account mode
     final alreadyExists = _allUsers.any(
       (u) => canonicalPhone(u.phoneNumber) == canonicalPhone(phone),
     );
@@ -1231,7 +1223,7 @@ class UserDashboardScreen extends StatefulWidget {
 }
 
 class _UserDashboardScreenState extends State<UserDashboardScreen> {
-  int _navIndex = 0; // 0 = Home, 1 = Loans, 2 = Referral, 3 = Profile
+  int _navIndex = 0;
   Timer? _syncTimer;
   String? _generatedLinkOverride;
 
@@ -1921,7 +1913,7 @@ class LoanWizardScreen extends StatefulWidget {
 }
 
 class _LoanWizardScreenState extends State<LoanWizardScreen> {
-  int _step = 0; // 0..4 => Step 1..Step 5
+  int _step = 0;
   bool _submitting = false;
   String? _stepValidationMessage;
 
@@ -2935,7 +2927,7 @@ class AdminDashboardScreen extends StatefulWidget {
 }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
-  int _tabIndex = 0; // 0 = Applications, 1 = Edit / Link / Fields
+  int _tabIndex = 0;
   late FormFieldConfig _draftConfig;
   late final TextEditingController _referralLinkCtrl;
 
