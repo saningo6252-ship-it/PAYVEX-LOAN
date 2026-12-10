@@ -27,38 +27,30 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Recreate clean Flutter Android project
+      - name: Build release APK in clean Flutter project
         run: |
-          rm -rf /tmp/fresh_flutter_app /tmp/backup_project
-          mkdir -p /tmp/backup_project
-          cp -r lib /tmp/backup_project/lib 2>/dev/null || true
-          cp -r assets /tmp/backup_project/assets 2>/dev/null || true
-          cp pubspec.yaml /tmp/backup_project/pubspec.yaml 2>/dev/null || true
+          set -e
+          WORKDIR="/tmp/payvex_build"
+          rm -rf "$WORKDIR"
+          flutter create -t app --platforms=android --project-name payvex_loan --org com.payvex "$WORKDIR"
 
-          flutter create -t app --platforms=android /tmp/fresh_flutter_app
-
-          rm -rf android
-          cp -r /tmp/fresh_flutter_app/android android
-
-          if [ -d /tmp/backup_project/lib ]; then
-            rm -rf lib
-            cp -r /tmp/backup_project/lib lib
+          if [ -f "pubspec.yaml" ]; then
+            cp pubspec.yaml "$WORKDIR/pubspec.yaml"
           fi
-          if [ -d /tmp/backup_project/assets ]; then
-            rm -rf assets
-            cp -r /tmp/backup_project/assets assets
+          if [ -d "lib" ]; then
+            rm -rf "$WORKDIR/lib"
+            cp -r lib "$WORKDIR/lib"
           fi
-          if [ -f /tmp/backup_project/pubspec.yaml ]; then
-            cp /tmp/backup_project/pubspec.yaml pubspec.yaml
+          if [ -d "assets" ]; then
+            rm -rf "$WORKDIR/assets"
+            cp -r assets "$WORKDIR/assets"
           fi
 
-      - name: Set compileSdk and targetSdk to 36
-        run: |
           python3 -c '
           from pathlib import Path
           import re
 
-          for p in Path("android").rglob("build.gradle*"):
+          for p in Path("/tmp/payvex_build/android").rglob("build.gradle*"):
               txt = p.read_text(encoding="utf-8", errors="ignore")
               txt = txt.replace("lutter.", "flutter.").replace("lutter", "flutter")
               txt = re.sub(r"compileSdk\s*=?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
@@ -68,11 +60,12 @@ jobs:
               p.write_text(txt, encoding="utf-8")
           '
 
-      - name: Install dependencies
-        run: flutter pub get
+          cd "$WORKDIR"
+          flutter pub get
+          flutter build apk --release
 
-      - name: Build release APK
-        run: flutter build apk --release
+          mkdir -p "$GITHUB_WORKSPACE/build/app/outputs/flutter-apk"
+          cp "$WORKDIR/build/app/outputs/flutter-apk/app-release.apk" "$GITHUB_WORKSPACE/build/app/outputs/flutter-apk/app-release.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
