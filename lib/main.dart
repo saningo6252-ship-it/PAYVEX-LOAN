@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,13 +18,13 @@ const Color kGreen = Color(0xFF00C853);
 const Color kBgLight = Color(0xFFF4F6F9);
 const Color kBorderGray = Color(0xFFD0D7DE);
 
-const String kStorageAppsKey = 'payvex_loan_applications_v5';
-const String kStorageUserKey = 'payvex_current_user_v5';
-const String kStorageFormConfigKey = 'payvex_form_field_config_v5';
-const String kStorageCustomDetailsKey = 'payvex_custom_details_v5';
+const String kStorageAppsKey = 'payvex_loan_applications_v6';
+const String kStorageUserKey = 'payvex_current_user_v6';
+const String kStorageFormConfigKey = 'payvex_form_field_config_v6';
+const String kStorageCustomDetailsKey = 'payvex_custom_details_v6';
 
-// Weka URL na Anon Key yako ya Supabase hapa chini ili mabadiliko ya fomu
-// na maombi yasambae kwa watumiaji wote (USA, Afrika, n.k.) papo hapo.
+// Weka URL na Anon Key yako ya Supabase hapa chini ili mabadiliko ya fomu,
+// referral link, na maombi yasambae kwa watumiaji wote muda wowote.
 const String kSupabaseUrl = '';
 const String kSupabaseAnonKey = '';
 const String kSupabaseConfigTable = 'payvex_form_config';
@@ -31,6 +32,7 @@ const String kSupabaseAppsTable = 'payvex_loan_applications';
 
 const String kAdminName = 'meshack';
 const String kAdminCanonicalPhone = '794363801';
+const double kReferralRewardUsd = 1.67;
 
 String digitsOnly(String input) => input.replaceAll(RegExp(r'\D'), '');
 
@@ -45,6 +47,20 @@ String canonicalPhone(String input) {
 bool isAdminCredentials(String name, String phone) {
   return name.trim().toLowerCase() == kAdminName &&
       canonicalPhone(phone) == kAdminCanonicalPhone;
+}
+
+String buildReferralLinkForUser(String baseLink, String userPhone) {
+  final cleanBase = baseLink.trim();
+  final digits = canonicalPhone(userPhone);
+  final code = digits.isNotEmpty ? 'PVX$digits' : 'PVXADMIN';
+  if (cleanBase.isEmpty) {
+    return 'https://payvexloan.app/ref/$code';
+  }
+  if (cleanBase.contains('{code}')) {
+    return cleanBase.replaceAll('{code}', code);
+  }
+  final sep = cleanBase.contains('?') ? '&' : '?';
+  return '$cleanBase${sep}ref=$code';
 }
 
 class CustomDetailItem {
@@ -100,6 +116,7 @@ class FormFieldConfig {
   bool showAgreement;
   bool showPin;
 
+  String referralBaseLink;
   List<CustomDetailItem> customDetails;
 
   FormFieldConfig({
@@ -120,6 +137,7 @@ class FormFieldConfig {
     this.showIdUploads = true,
     this.showAgreement = true,
     this.showPin = true,
+    this.referralBaseLink = 'https://payvexloan.app/ref/{code}',
     List<CustomDetailItem>? customDetails,
   }) : customDetails = customDetails ?? [];
 
@@ -141,6 +159,7 @@ class FormFieldConfig {
         'showIdUploads': showIdUploads,
         'showAgreement': showAgreement,
         'showPin': showPin,
+        'referralBaseLink': referralBaseLink,
         'customDetails': customDetails.map((e) => e.toJson()).toList(),
       };
 
@@ -164,6 +183,10 @@ class FormFieldConfig {
       showIdUploads: json['showIdUploads'] as bool? ?? true,
       showAgreement: json['showAgreement'] as bool? ?? true,
       showPin: json['showPin'] as bool? ?? true,
+      referralBaseLink: (json['referralBaseLink'] as String?)?.trim().isNotEmpty ==
+              true
+          ? (json['referralBaseLink'] as String).trim()
+          : 'https://payvexloan.app/ref/{code}',
       customDetails: rawCustom
           .map((e) => CustomDetailItem.fromJson(e as Map<String, dynamic>))
           .toList(),
@@ -544,6 +567,10 @@ class LoanStore {
     final remote = await CloudSyncService.fetchRemoteConfig();
     if (remote != null) {
       await prefs.setString(kStorageFormConfigKey, jsonEncode(remote.toJson()));
+      await prefs.setString(
+        kStorageCustomDetailsKey,
+        jsonEncode(remote.customDetails.map((e) => e.toJson()).toList()),
+      );
       return remote;
     }
     final raw = prefs.getString(kStorageFormConfigKey);
@@ -693,15 +720,19 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
     final password = _passwordController.text.trim();
 
     if (isAdminCredentials(name, phone)) {
+      final existingAdmin =
+          _registeredAccount != null && _registeredAccount!.isAdmin
+              ? _registeredAccount
+              : null;
       final adminUser = UserAccount(
-        fullName: _registeredAccount?.fullName.trim().isNotEmpty == true
-            ? _registeredAccount!.fullName
+        fullName: existingAdmin?.fullName.trim().isNotEmpty == true
+            ? existingAdmin!.fullName
             : 'meshack',
-        phoneNumber: _registeredAccount?.phoneNumber.trim().isNotEmpty == true
-            ? _registeredAccount!.phoneNumber
+        phoneNumber: existingAdmin?.phoneNumber.trim().isNotEmpty == true
+            ? existingAdmin!.phoneNumber
             : '0794363801',
         password: password,
-        profileImagePath: _registeredAccount?.profileImagePath,
+        profileImagePath: existingAdmin?.profileImagePath,
         isAdmin: true,
         status: ApprovalStatus.approved,
       );
@@ -974,6 +1005,54 @@ class UserDashboardScreen extends StatefulWidget {
 
 class _UserDashboardScreenState extends State<UserDashboardScreen> {
   int _navIndex = 0;
+  Timer? _syncTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshLiveState();
+    _syncTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      _refreshLiveState();
+    });
+  }
+
+  @override
+  void dispose() {
+    _syncTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refreshLiveState() async {
+    final latestCfg = await LoanStore.loadFormConfig();
+    final latestApps = await LoanStore.loadApplications();
+    if (!mounted) return;
+    setState(() {
+      widget.formConfig
+        ..showDob = latestCfg.showDob
+        ..showGender = latestCfg.showGender
+        ..showEmail = latestCfg.showEmail
+        ..showCountry = latestCfg.showCountry
+        ..showCity = latestCfg.showCity
+        ..showPostalCode = latestCfg.showPostalCode
+        ..showEmploymentStatus = latestCfg.showEmploymentStatus
+        ..showEmployer = latestCfg.showEmployer
+        ..showMonthlyIncome = latestCfg.showMonthlyIncome
+        ..showEmergencyContact = latestCfg.showEmergencyContact
+        ..showDuration = latestCfg.showDuration
+        ..showPurpose = latestCfg.showPurpose
+        ..showBankDetails = latestCfg.showBankDetails
+        ..showIdType = latestCfg.showIdType
+        ..showIdUploads = latestCfg.showIdUploads
+        ..showAgreement = latestCfg.showAgreement
+        ..showPin = latestCfg.showPin
+        ..referralBaseLink = latestCfg.referralBaseLink
+        ..customDetails = latestCfg.customDetails;
+
+      widget.applications
+        ..clear()
+        ..addAll(latestApps);
+    });
+  }
 
   ApprovalStatus get _effectiveStatus {
     final matching = widget.applications
@@ -1027,6 +1106,10 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
               canonicalPhone(widget.user.phoneNumber),
         )
         .toList();
+    final referralLink = buildReferralLinkForUser(
+      widget.formConfig.referralBaseLink,
+      widget.user.phoneNumber,
+    );
 
     return Scaffold(
       appBar: const PayvexHeader(title: 'PAYVEX LOAN', showBack: true),
@@ -1116,7 +1199,117 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 16),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: kBorderGray),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Refer & Get USD ${kReferralRewardUsd.toStringAsFixed(2)} per successful referral',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                  color: kNavy,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: kGreen.withOpacity(0.14),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text(
+                                '+\$1.67',
+                                style: TextStyle(
+                                  color: kGreen,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: kBgLight,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: kBorderGray),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  referralLink,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    color: kNavy,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              ElevatedButton.icon(
+                                onPressed: () async {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: referralLink),
+                                  );
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Referral link copied.'),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(Icons.copy,
+                                    size: 16, color: Colors.white),
+                                label: const Text(
+                                  'Copy Link',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: kGreen,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 8,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 20),
                   const Text(
                     'Quick Services',
                     style: TextStyle(
@@ -1254,18 +1447,19 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                             onPressed: () async {
                               final latestApps =
                                   await LoanStore.loadApplications();
+                              final latestCfg = await LoanStore.loadFormConfig();
                               if (!context.mounted) return;
                               setState(() {
                                 widget.applications
                                   ..clear()
                                   ..addAll(latestApps);
                               });
-                              Navigator.push(
+                              await Navigator.push(
                                 context,
                                 MaterialPageRoute(
                                   builder: (_) => AdminDashboardScreen(
                                     applications: widget.applications,
-                                    formConfig: widget.formConfig,
+                                    formConfig: latestCfg,
                                     onConfigChanged: widget.onConfigChanged,
                                     onDecisionChanged: (updatedApp) async {
                                       if (mounted) setState(() {});
@@ -1277,6 +1471,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                                   ),
                                 ),
                               );
+                              await _refreshLiveState();
                             },
                             icon: const Icon(Icons.admin_panel_settings,
                                 color: Colors.white),
@@ -1328,7 +1523,10 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _navIndex,
         selectedItemColor: kNavy,
-        onTap: (i) => setState(() => _navIndex = i),
+        onTap: (i) {
+          setState(() => _navIndex = i);
+          _refreshLiveState();
+        },
         items: const [
           BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
           BottomNavigationBarItem(icon: Icon(Icons.description), label: 'Loans'),
@@ -1402,11 +1600,44 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   @override
   void initState() {
     super.initState();
+    _syncCustomControllers();
+    _pullLatestConfig();
+  }
+
+  void _syncCustomControllers() {
     for (final item in _cfg.customDetails) {
-      if (item.enabled) {
+      if (item.enabled && !_extraControllers.containsKey(item.id)) {
         _extraControllers[item.id] = TextEditingController(text: item.value);
       }
     }
+  }
+
+  Future<void> _pullLatestConfig() async {
+    final latest = await LoanStore.loadFormConfig();
+    if (!mounted) return;
+    setState(() {
+      _cfg
+        ..showDob = latest.showDob
+        ..showGender = latest.showGender
+        ..showEmail = latest.showEmail
+        ..showCountry = latest.showCountry
+        ..showCity = latest.showCity
+        ..showPostalCode = latest.showPostalCode
+        ..showEmploymentStatus = latest.showEmploymentStatus
+        ..showEmployer = latest.showEmployer
+        ..showMonthlyIncome = latest.showMonthlyIncome
+        ..showEmergencyContact = latest.showEmergencyContact
+        ..showDuration = latest.showDuration
+        ..showPurpose = latest.showPurpose
+        ..showBankDetails = latest.showBankDetails
+        ..showIdType = latest.showIdType
+        ..showIdUploads = latest.showIdUploads
+        ..showAgreement = latest.showAgreement
+        ..showPin = latest.showPin
+        ..referralBaseLink = latest.referralBaseLink
+        ..customDetails = latest.customDetails;
+      _syncCustomControllers();
+    });
   }
 
   @override
@@ -2312,16 +2543,28 @@ class AdminDashboardScreen extends StatefulWidget {
 }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
-  int _tabIndex = 0; // 0 = Applications, 1 = Edit / Form Fields
+  int _tabIndex = 0; // 0 = Applications, 1 = Edit / Link / Fields
   late FormFieldConfig _draftConfig;
+  late final TextEditingController _referralLinkCtrl;
 
   @override
   void initState() {
     super.initState();
     _draftConfig = FormFieldConfig.fromJson(widget.formConfig.toJson());
+    _referralLinkCtrl =
+        TextEditingController(text: _draftConfig.referralBaseLink);
+  }
+
+  @override
+  void dispose() {
+    _referralLinkCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _persistDraft() async {
+    _draftConfig.referralBaseLink = _referralLinkCtrl.text.trim().isEmpty
+        ? 'https://payvexloan.app/ref/{code}'
+        : _referralLinkCtrl.text.trim();
     await widget.onConfigChanged(
       FormFieldConfig.fromJson(_draftConfig.toJson()),
     );
@@ -2490,7 +2733,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   children: [
                     const Expanded(
                       child: Text(
-                        'Edit & Form Field Controls',
+                        'Edit Link, Details & Form Fields',
                         style: TextStyle(
                             fontSize: 19,
                             fontWeight: FontWeight.bold,
@@ -2513,10 +2756,53 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  'Add/edit custom details or toggle existing fields on/off.',
+                  'Changes save automatically and sync to users with the app anytime.',
                   style: TextStyle(color: Colors.black54, fontSize: 13),
                 ),
                 const SizedBox(height: 14),
+                _configCard(
+                  'Referral Link Settings (USD ${kReferralRewardUsd.toStringAsFixed(2)} Reward)',
+                  [
+                    const Text(
+                      'Base Referral Link (use {code} where user referral code should appear):',
+                      style: TextStyle(fontSize: 13, color: Colors.black87),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _referralLinkCtrl,
+                      decoration: payvexInputDecoration(
+                          'https://payvexloan.app/ref/{code}'),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 44,
+                      child: ElevatedButton.icon(
+                        onPressed: () async {
+                          await _persistDraft();
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Referral link saved.'),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.save, color: Colors.white),
+                        label: const Text(
+                          'Save Referral Link',
+                          style: TextStyle(
+                              color: Colors.white, fontWeight: FontWeight.bold),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: kNavy,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
                 _configCard(
                   'Custom / Editable Details',
                   _draftConfig.customDetails.isEmpty
@@ -2627,7 +2913,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         items: const [
           BottomNavigationBarItem(
               icon: Icon(Icons.assignment), label: 'Applications'),
-          BottomNavigationBarItem(icon: Icon(Icons.tune), label: 'Edit / Fields'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.tune), label: 'Edit / Link / Fields'),
         ],
       ),
     );
