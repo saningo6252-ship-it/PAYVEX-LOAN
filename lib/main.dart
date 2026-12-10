@@ -18,10 +18,11 @@ const Color kGreen = Color(0xFF00C853);
 const Color kBgLight = Color(0xFFF4F6F9);
 const Color kBorderGray = Color(0xFFD0D7DE);
 
-const String kStorageAppsKey = 'payvex_loan_applications_v6';
-const String kStorageUserKey = 'payvex_current_user_v6';
-const String kStorageFormConfigKey = 'payvex_form_field_config_v6';
-const String kStorageCustomDetailsKey = 'payvex_custom_details_v6';
+const String kStorageAppsKey = 'payvex_loan_applications_v7';
+const String kStorageUsersKey = 'payvex_accounts_registry_v7';
+const String kStorageUserKey = 'payvex_current_user_v7';
+const String kStorageFormConfigKey = 'payvex_form_field_config_v7';
+const String kStorageCustomDetailsKey = 'payvex_custom_details_v7';
 
 // Weka URL na Anon Key yako ya Supabase hapa chini ili mabadiliko ya fomu,
 // referral link, na maombi yasambae kwa watumiaji wote muda wowote.
@@ -32,7 +33,8 @@ const String kSupabaseAppsTable = 'payvex_loan_applications';
 
 const String kAdminName = 'meshack';
 const String kAdminCanonicalPhone = '794363801';
-const double kReferralRewardUsd = 1.67;
+const double kBaseLoanLimitUsd = 500.0;
+const double kReferralBonusUsd = 1.67;
 
 String digitsOnly(String input) => input.replaceAll(RegExp(r'\D'), '');
 
@@ -49,18 +51,73 @@ bool isAdminCredentials(String name, String phone) {
       canonicalPhone(phone) == kAdminCanonicalPhone;
 }
 
-String buildReferralLinkForUser(String baseLink, String userPhone) {
-  final cleanBase = baseLink.trim();
-  final digits = canonicalPhone(userPhone);
-  final code = digits.isNotEmpty ? 'PVX$digits' : 'PVXADMIN';
-  if (cleanBase.isEmpty) {
-    return 'https://payvexloan.app/ref/$code';
+String referralCodeForPhone(String phone) {
+  final d = canonicalPhone(phone);
+  return d.isNotEmpty ? 'PVX$d' : 'PVXUSER';
+}
+
+String buildReferralLink(String baseTemplate, String userPhone) {
+  final code = referralCodeForPhone(userPhone);
+  final clean = baseTemplate.trim();
+  if (clean.isEmpty) {
+    return 'https://payvexloan.app/join?ref=$code';
   }
-  if (cleanBase.contains('{code}')) {
-    return cleanBase.replaceAll('{code}', code);
+  if (clean.contains('{code}')) {
+    return clean.replaceAll('{code}', code);
   }
-  final sep = cleanBase.contains('?') ? '&' : '?';
-  return '$cleanBase${sep}ref=$code';
+  if (clean.contains('ref=')) {
+    return clean;
+  }
+  final sep = clean.contains('?') ? '&' : '?';
+  return '$clean${sep}ref=$code';
+}
+
+String? extractReferralCodeFromInput(String rawInput) {
+  final trimmed = rawInput.trim();
+  if (trimmed.isEmpty) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri != null && uri.queryParameters['ref'] != null) {
+    final code = uri.queryParameters['ref']!.trim().toUpperCase();
+    if (code.isNotEmpty) return code;
+  }
+  final match = RegExp(r'ref=([A-Za-z0-9_-]+)', caseSensitive: false)
+      .firstMatch(trimmed);
+  if (match != null) {
+    return match.group(1)!.trim().toUpperCase();
+  }
+  if (trimmed.toUpperCase().startsWith('PVX')) {
+    return trimmed.toUpperCase();
+  }
+  final phoneDigits = canonicalPhone(trimmed);
+  if (phoneDigits.length >= 7) {
+    return 'PVX$phoneDigits';
+  }
+  return null;
+}
+
+class HyphenatedDateFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final rawDigits = digitsOnly(newValue.text);
+    final clamped =
+        rawDigits.length > 8 ? rawDigits.substring(0, 8) : rawDigits;
+
+    final buf = StringBuffer();
+    for (int i = 0; i < clamped.length; i++) {
+      if (i == 4 || i == 6) {
+        buf.write('-');
+      }
+      buf.write(clamped[i]);
+    }
+    final formatted = buf.toString();
+    return TextEditingValue(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: formatted.length),
+    );
+  }
 }
 
 class CustomDetailItem {
@@ -137,7 +194,7 @@ class FormFieldConfig {
     this.showIdUploads = true,
     this.showAgreement = true,
     this.showPin = true,
-    this.referralBaseLink = 'https://payvexloan.app/ref/{code}',
+    this.referralBaseLink = 'https://payvexloan.app/join?ref={code}',
     List<CustomDetailItem>? customDetails,
   }) : customDetails = customDetails ?? [];
 
@@ -186,7 +243,7 @@ class FormFieldConfig {
       referralBaseLink: (json['referralBaseLink'] as String?)?.trim().isNotEmpty ==
               true
           ? (json['referralBaseLink'] as String).trim()
-          : 'https://payvexloan.app/ref/{code}',
+          : 'https://payvexloan.app/join?ref={code}',
       customDetails: rawCustom
           .map((e) => CustomDetailItem.fromJson(e as Map<String, dynamic>))
           .toList(),
@@ -208,6 +265,9 @@ class UserAccount {
   String? profileImagePath;
   bool isAdmin;
   ApprovalStatus status;
+  String? referredByCode;
+  int successfulReferrals;
+  double referralEarningsUsd;
 
   UserAccount({
     required this.fullName,
@@ -216,7 +276,12 @@ class UserAccount {
     this.profileImagePath,
     this.isAdmin = false,
     this.status = ApprovalStatus.unverifiedPending,
+    this.referredByCode,
+    this.successfulReferrals = 0,
+    this.referralEarningsUsd = 0.0,
   });
+
+  double get availableLimitUsd => kBaseLoanLimitUsd + referralEarningsUsd;
 
   Map<String, dynamic> toJson() => {
         'fullName': fullName,
@@ -225,6 +290,9 @@ class UserAccount {
         'profileImagePath': profileImagePath,
         'isAdmin': isAdmin,
         'status': status.name,
+        'referredByCode': referredByCode,
+        'successfulReferrals': successfulReferrals,
+        'referralEarningsUsd': referralEarningsUsd,
       };
 
   factory UserAccount.fromJson(Map<String, dynamic> json) {
@@ -238,6 +306,10 @@ class UserAccount {
         (e) => e.name == json['status'],
         orElse: () => ApprovalStatus.unverifiedPending,
       ),
+      referredByCode: json['referredByCode'] as String?,
+      successfulReferrals: (json['successfulReferrals'] as num?)?.toInt() ?? 0,
+      referralEarningsUsd:
+          (json['referralEarningsUsd'] as num?)?.toDouble() ?? 0.0,
     );
   }
 }
@@ -546,6 +618,24 @@ class LoanStore {
     }
   }
 
+  static Future<List<UserAccount>> loadAllUsers() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(kStorageUsersKey);
+    if (raw == null || raw.isEmpty) return [];
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map((e) => UserAccount.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  static Future<void> saveAllUsers(List<UserAccount> users) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      kStorageUsersKey,
+      jsonEncode(users.map((e) => e.toJson()).toList()),
+    );
+  }
+
   static Future<UserAccount?> loadUser() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(kStorageUserKey);
@@ -557,9 +647,52 @@ class LoanStore {
     final prefs = await SharedPreferences.getInstance();
     if (user == null) {
       await prefs.remove(kStorageUserKey);
-    } else {
-      await prefs.setString(kStorageUserKey, jsonEncode(user.toJson()));
+      return;
     }
+    await prefs.setString(kStorageUserKey, jsonEncode(user.toJson()));
+
+    final allUsers = await loadAllUsers();
+    final idx = allUsers.indexWhere(
+      (u) => canonicalPhone(u.phoneNumber) == canonicalPhone(user.phoneNumber),
+    );
+    if (idx >= 0) {
+      allUsers[idx] = user;
+    } else {
+      allUsers.add(user);
+    }
+    await saveAllUsers(allUsers);
+  }
+
+  static Future<UserAccount?> creditReferrerByCode(String? refCode) async {
+    if (refCode == null || refCode.trim().isEmpty) return null;
+    final normalizedCode = refCode.trim().toUpperCase();
+    final allUsers = await loadAllUsers();
+    final activeUser = await loadUser();
+
+    UserAccount? creditedUser;
+    for (int i = 0; i < allUsers.length; i++) {
+      final u = allUsers[i];
+      if (referralCodeForPhone(u.phoneNumber).toUpperCase() ==
+          normalizedCode) {
+        u.successfulReferrals += 1;
+        u.referralEarningsUsd += kReferralBonusUsd;
+        allUsers[i] = u;
+        creditedUser = u;
+        if (activeUser != null &&
+            canonicalPhone(activeUser.phoneNumber) ==
+                canonicalPhone(u.phoneNumber)) {
+          activeUser.successfulReferrals = u.successfulReferrals;
+          activeUser.referralEarningsUsd = u.referralEarningsUsd;
+          await saveUser(activeUser);
+        }
+        break;
+      }
+    }
+
+    if (creditedUser != null) {
+      await saveAllUsers(allUsers);
+    }
+    return creditedUser;
   }
 
   static Future<FormFieldConfig> loadFormConfig() async {
@@ -608,7 +741,7 @@ String statusLabel(ApprovalStatus status) {
     case ApprovalStatus.unverifiedPending:
       return 'Unverified';
     case ApprovalStatus.submittedPendingReview:
-      return 'Pending Review';
+      return 'Waiting for approval';
     case ApprovalStatus.approved:
       return 'Approved';
     case ApprovalStatus.rejected:
@@ -623,9 +756,9 @@ Color statusColor(ApprovalStatus status) {
     case ApprovalStatus.rejected:
       return Colors.red;
     case ApprovalStatus.submittedPendingReview:
-      return Colors.amber.shade800;
+      return Colors.amber.shade400;
     case ApprovalStatus.unverifiedPending:
-      return Colors.white;
+      return Colors.white70;
   }
 }
 
@@ -663,11 +796,13 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
+  final TextEditingController _referralInputController = TextEditingController();
 
   List<LoanApplicationRecord> _applications = [];
+  List<UserAccount> _allUsers = [];
   FormFieldConfig _formConfig = FormFieldConfig();
-  UserAccount? _registeredAccount;
-  bool _isReturningUser = false;
+  UserAccount? _lastUser;
+  bool _isLoginMode = false;
   bool _loading = true;
   String? _errorText;
 
@@ -679,17 +814,19 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
 
   Future<void> _initState() async {
     final apps = await LoanStore.loadApplications();
-    final user = await LoanStore.loadUser();
+    final users = await LoanStore.loadAllUsers();
+    final lastUser = await LoanStore.loadUser();
     final cfg = await LoanStore.loadFormConfig();
     if (!mounted) return;
     setState(() {
       _applications = apps;
+      _allUsers = users;
       _formConfig = cfg;
-      _registeredAccount = user;
-      _isReturningUser = user != null && user.password.isNotEmpty;
-      if (_isReturningUser && user != null) {
-        _nameController.text = user.fullName;
-        _phoneController.text = user.phoneNumber;
+      _lastUser = lastUser;
+      _isLoginMode = lastUser != null && lastUser.password.isNotEmpty;
+      if (_isLoginMode && lastUser != null) {
+        _nameController.text = lastUser.fullName;
+        _phoneController.text = lastUser.phoneNumber;
       } else {
         _nameController.clear();
         _phoneController.clear();
@@ -705,6 +842,7 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
     _nameController.dispose();
     _phoneController.dispose();
     _passwordController.dispose();
+    _referralInputController.dispose();
     super.dispose();
   }
 
@@ -719,51 +857,76 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
     final phone = _phoneController.text.trim();
     final password = _passwordController.text.trim();
 
-    if (isAdminCredentials(name, phone)) {
-      final existingAdmin =
-          _registeredAccount != null && _registeredAccount!.isAdmin
-              ? _registeredAccount
-              : null;
-      final adminUser = UserAccount(
-        fullName: existingAdmin?.fullName.trim().isNotEmpty == true
-            ? existingAdmin!.fullName
-            : 'meshack',
-        phoneNumber: existingAdmin?.phoneNumber.trim().isNotEmpty == true
-            ? existingAdmin!.phoneNumber
-            : '0794363801',
-        password: password,
-        profileImagePath: existingAdmin?.profileImagePath,
-        isAdmin: true,
-        status: ApprovalStatus.approved,
-      );
-      setState(() {
-        _registeredAccount = adminUser;
-        _isReturningUser = true;
-        _errorText = null;
-      });
-      await LoanStore.saveUser(adminUser);
-      if (!mounted) return;
-      await _openDashboard(adminUser);
-      return;
-    }
+    if (_isLoginMode) {
+      if (isAdminCredentials(name, phone)) {
+        final existingAdmin = _allUsers.cast<UserAccount?>().firstWhere(
+              (u) => u != null && isAdminCredentials(u.fullName, u.phoneNumber),
+              orElse: () => null,
+            );
+        final adminUser = UserAccount(
+          fullName: existingAdmin?.fullName.trim().isNotEmpty == true
+              ? existingAdmin!.fullName
+              : name,
+          phoneNumber: existingAdmin?.phoneNumber.trim().isNotEmpty == true
+              ? existingAdmin!.phoneNumber
+              : phone,
+          password: password,
+          profileImagePath: existingAdmin?.profileImagePath,
+          isAdmin: true,
+          status: ApprovalStatus.approved,
+          referredByCode: existingAdmin?.referredByCode,
+          successfulReferrals: existingAdmin?.successfulReferrals ?? 0,
+          referralEarningsUsd: existingAdmin?.referralEarningsUsd ?? 0.0,
+        );
+        setState(() => _errorText = null);
+        await LoanStore.saveUser(adminUser);
+        if (!mounted) return;
+        await _openDashboard(adminUser);
+        return;
+      }
 
-    if (_isReturningUser && _registeredAccount != null) {
-      final matchesStoredUser =
-          canonicalPhone(phone) == canonicalPhone(_registeredAccount!.phoneNumber) &&
-              name.toLowerCase() == _registeredAccount!.fullName.toLowerCase() &&
-              password == _registeredAccount!.password;
+      UserAccount? matchedUser;
+      for (final u in _allUsers) {
+        if (canonicalPhone(u.phoneNumber) == canonicalPhone(phone) &&
+            u.fullName.trim().toLowerCase() == name.toLowerCase() &&
+            u.password == password) {
+          matchedUser = u;
+          break;
+        }
+      }
 
-      if (!matchesStoredUser) {
+      if (matchedUser == null &&
+          _lastUser != null &&
+          canonicalPhone(_lastUser!.phoneNumber) == canonicalPhone(phone) &&
+          _lastUser!.fullName.trim().toLowerCase() == name.toLowerCase() &&
+          _lastUser!.password == password) {
+        matchedUser = _lastUser;
+      }
+
+      if (matchedUser == null) {
         setState(() {
           _errorText = 'Invalid name, phone number, or password.';
         });
         return;
       }
 
-      _registeredAccount!.isAdmin = false;
-      await LoanStore.saveUser(_registeredAccount);
+      matchedUser.isAdmin = isAdminCredentials(name, phone);
+      setState(() => _errorText = null);
+      await LoanStore.saveUser(matchedUser);
       if (!mounted) return;
-      await _openDashboard(_registeredAccount!);
+      await _openDashboard(matchedUser);
+      return;
+    }
+
+    // Create Account mode
+    final alreadyExists = _allUsers.any(
+      (u) => canonicalPhone(u.phoneNumber) == canonicalPhone(phone),
+    );
+    if (alreadyExists) {
+      setState(() {
+        _errorText =
+            'Account with this phone number already exists. Switch to Login.';
+      });
       return;
     }
 
@@ -771,22 +934,29 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
         .where((a) => canonicalPhone(a.accountPhone) == canonicalPhone(phone))
         .toList();
 
+    final parsedRefCode =
+        extractReferralCodeFromInput(_referralInputController.text);
+    final ownCode = referralCodeForPhone(phone);
+    final validRefCode =
+        (parsedRefCode != null && parsedRefCode != ownCode) ? parsedRefCode : null;
+
     final createdUser = UserAccount(
       fullName: name,
       phoneNumber: phone,
       password: password,
-      isAdmin: false,
+      isAdmin: isAdminCredentials(name, phone),
       status: existingApps.isNotEmpty
           ? existingApps.first.status
           : ApprovalStatus.unverifiedPending,
+      referredByCode: validRefCode,
     );
 
-    setState(() {
-      _registeredAccount = createdUser;
-      _isReturningUser = true;
-      _errorText = null;
-    });
+    setState(() => _errorText = null);
     await LoanStore.saveUser(createdUser);
+    if (validRefCode != null) {
+      await LoanStore.creditReferrerByCode(validRefCode);
+    }
+
     if (!mounted) return;
     await _openDashboard(createdUser);
   }
@@ -800,8 +970,8 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
           applications: _applications,
           formConfig: _formConfig,
           onUserUpdated: (updated) async {
-            setState(() => _registeredAccount = updated);
             await LoanStore.saveUser(updated);
+            if (mounted) setState(() => _lastUser = updated);
           },
           onConfigChanged: (updatedCfg) async {
             setState(() => _formConfig = updatedCfg);
@@ -858,48 +1028,90 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      _isReturningUser ? 'Login' : 'Create Account',
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: kNavy,
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: kBgLight,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: kBorderGray),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          setState(() {
+                            _isLoginMode = false;
+                            _errorText = null;
+                            _nameController.clear();
+                            _phoneController.clear();
+                            _passwordController.clear();
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          decoration: BoxDecoration(
+                            color: !_isLoginMode ? kNavy : Colors.transparent,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Create Account',
+                            style: TextStyle(
+                              color: !_isLoginMode ? Colors.white : kNavy,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      setState(() {
-                        _isReturningUser = !_isReturningUser;
-                        _errorText = null;
-                        if (!_isReturningUser) {
-                          _nameController.clear();
-                          _phoneController.clear();
-                        } else if (_registeredAccount != null) {
-                          _nameController.text = _registeredAccount!.fullName;
-                          _phoneController.text =
-                              _registeredAccount!.phoneNumber;
-                        }
-                        _passwordController.clear();
-                      });
-                    },
-                    child: Text(
-                      _isReturningUser ? 'Create Account' : 'Login',
-                      style: const TextStyle(
-                        color: kNavy,
-                        fontWeight: FontWeight.bold,
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          setState(() {
+                            _isLoginMode = true;
+                            _errorText = null;
+                            if (_lastUser != null) {
+                              _nameController.text = _lastUser!.fullName;
+                              _phoneController.text = _lastUser!.phoneNumber;
+                            }
+                            _passwordController.clear();
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          decoration: BoxDecoration(
+                            color: _isLoginMode ? kNavy : Colors.transparent,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Login',
+                            style: TextStyle(
+                              color: _isLoginMode ? Colors.white : kNavy,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                _isLoginMode ? 'Login' : 'Create Account',
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  color: kNavy,
+                ),
               ),
               const SizedBox(height: 4),
               Text(
-                _isReturningUser
+                _isLoginMode
                     ? 'Enter your name, phone number, and password to login.'
                     : 'Create your account with your name, phone number, and password.',
                 style: const TextStyle(color: Colors.black54, fontSize: 13),
@@ -942,6 +1154,21 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
                 onChanged: (_) => setState(() => _errorText = null),
                 decoration: payvexInputDecoration('Enter your password'),
               ),
+              if (!_isLoginMode) ...[
+                const SizedBox(height: 14),
+                const Text(
+                  'Referral Link or Code (Optional)',
+                  style: TextStyle(fontWeight: FontWeight.w600, color: kNavy),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _referralInputController,
+                  textInputAction: TextInputAction.done,
+                  onChanged: (_) => setState(() => _errorText = null),
+                  decoration: payvexInputDecoration(
+                      'Paste referral link or code (e.g. PVX712345678)'),
+                ),
+              ],
               if (_errorText != null) ...[
                 const SizedBox(height: 12),
                 Text(
@@ -965,7 +1192,7 @@ class _AccountAuthScreenState extends State<AccountAuthScreen> {
                     ),
                   ),
                   child: Text(
-                    _isReturningUser ? 'Login' : 'Create Account',
+                    _isLoginMode ? 'Login' : 'Create Account',
                     style: const TextStyle(
                         fontWeight: FontWeight.bold, fontSize: 15),
                   ),
@@ -1004,8 +1231,9 @@ class UserDashboardScreen extends StatefulWidget {
 }
 
 class _UserDashboardScreenState extends State<UserDashboardScreen> {
-  int _navIndex = 0;
+  int _navIndex = 0; // 0 = Home, 1 = Loans, 2 = Referral, 3 = Profile
   Timer? _syncTimer;
+  String? _generatedLinkOverride;
 
   @override
   void initState() {
@@ -1025,8 +1253,17 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
   Future<void> _refreshLiveState() async {
     final latestCfg = await LoanStore.loadFormConfig();
     final latestApps = await LoanStore.loadApplications();
+    final freshUser = await LoanStore.loadUser();
     if (!mounted) return;
     setState(() {
+      if (freshUser != null &&
+          canonicalPhone(freshUser.phoneNumber) ==
+              canonicalPhone(widget.user.phoneNumber)) {
+        widget.user.successfulReferrals = freshUser.successfulReferrals;
+        widget.user.referralEarningsUsd = freshUser.referralEarningsUsd;
+        widget.user.profileImagePath = freshUser.profileImagePath;
+      }
+
       widget.formConfig
         ..showDob = latestCfg.showDob
         ..showGender = latestCfg.showGender
@@ -1095,6 +1332,13 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
     );
   }
 
+  String get _activeReferralLink =>
+      _generatedLinkOverride ??
+      buildReferralLink(
+        widget.formConfig.referralBaseLink,
+        widget.user.phoneNumber,
+      );
+
   @override
   Widget build(BuildContext context) {
     final status = _effectiveStatus;
@@ -1106,10 +1350,6 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
               canonicalPhone(widget.user.phoneNumber),
         )
         .toList();
-    final referralLink = buildReferralLinkForUser(
-      widget.formConfig.referralBaseLink,
-      widget.user.phoneNumber,
-    );
 
     return Scaffold(
       appBar: const PayvexHeader(title: 'PAYVEX LOAN', showBack: true),
@@ -1188,124 +1428,25 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           style: TextStyle(color: Colors.white70, fontSize: 13),
                         ),
                         const SizedBox(height: 4),
-                        const Text(
-                          '\$500.00',
-                          style: TextStyle(
+                        Text(
+                          '\$${widget.user.availableLimitUsd.toStringAsFixed(2)}',
+                          style: const TextStyle(
                             color: Colors.white,
                             fontSize: 32,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: kBorderGray),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                'Refer & Get USD ${kReferralRewardUsd.toStringAsFixed(2)} per successful referral',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
-                                  color: kNavy,
-                                ),
-                              ),
+                        if (widget.user.referralEarningsUsd > 0) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Includes +\$${widget.user.referralEarningsUsd.toStringAsFixed(2)} from ${widget.user.successfulReferrals} referral(s)',
+                            style: const TextStyle(
+                              color: kGreen,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: kGreen.withOpacity(0.14),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: const Text(
-                                '+\$1.67',
-                                style: TextStyle(
-                                  color: kGreen,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
                           ),
-                          decoration: BoxDecoration(
-                            color: kBgLight,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: kBorderGray),
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  referralLink,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    color: kNavy,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              ElevatedButton.icon(
-                                onPressed: () async {
-                                  await Clipboard.setData(
-                                    ClipboardData(text: referralLink),
-                                  );
-                                  if (!context.mounted) return;
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('Referral link copied.'),
-                                    ),
-                                  );
-                                },
-                                icon: const Icon(Icons.copy,
-                                    size: 16, color: Colors.white),
-                                label: const Text(
-                                  'Copy Link',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: kGreen,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 8,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -1385,143 +1526,367 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                               statusLabel(item.status),
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
-                                color: statusColor(item.status) == Colors.white
-                                    ? kNavy
-                                    : statusColor(item.status),
+                                color: item.status == ApprovalStatus.approved
+                                    ? kGreen
+                                    : item.status == ApprovalStatus.rejected
+                                        ? Colors.red
+                                        : Colors.amber.shade800,
                               ),
                             ),
                           ),
                         );
                       },
                     )
-              : Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    children: [
-                      Card(
-                        color: Colors.white,
-                        child: ListTile(
-                          leading: _buildAvatar(radius: 22),
-                          title: Text(
-                            widget.user.fullName,
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          subtitle: Text(widget.user.phoneNumber),
-                          trailing: Text(
-                            statusLabel(status),
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: isApproved ? kGreen : Colors.black54,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      SizedBox(
+              : _navIndex == 2
+                  ? SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Container(
                         width: double.infinity,
-                        height: 46,
-                        child: OutlinedButton.icon(
-                          onPressed: _pickProfileImageFromGallery,
-                          icon: const Icon(Icons.photo_library, color: kNavy),
-                          label: const Text(
-                            'Upload Profile Picture from Gallery',
-                            style: TextStyle(
-                              color: kNavy,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: kNavy),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
+                        padding: const EdgeInsets.all(18),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: kBorderGray),
                         ),
-                      ),
-                      if (widget.user.isAdmin) ...[
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          height: 48,
-                          child: ElevatedButton.icon(
-                            onPressed: () async {
-                              final latestApps =
-                                  await LoanStore.loadApplications();
-                              final latestCfg = await LoanStore.loadFormConfig();
-                              if (!context.mounted) return;
-                              setState(() {
-                                widget.applications
-                                  ..clear()
-                                  ..addAll(latestApps);
-                              });
-                              await Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => AdminDashboardScreen(
-                                    applications: widget.applications,
-                                    formConfig: latestCfg,
-                                    onConfigChanged: widget.onConfigChanged,
-                                    onDecisionChanged: (updatedApp) async {
-                                      if (mounted) setState(() {});
-                                      await LoanStore.saveApplications(
-                                        widget.applications,
-                                        changedRecord: updatedApp,
-                                      );
-                                    },
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Referral Program',
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                                color: kNavy,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Generate your referral link and get +\$${kReferralBonusUsd.toStringAsFixed(2)} USD added to your amount whenever someone creates an account using your link.',
+                              style: const TextStyle(
+                                color: Colors.black54,
+                                fontSize: 13,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: kBgLight,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: kBorderGray),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Your Code: ${referralCodeForPhone(widget.user.phoneNumber)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: kNavy,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  SelectableText(
+                                    _activeReferralLink,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: kNavy,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 46,
+                                    child: OutlinedButton.icon(
+                                      onPressed: () {
+                                        setState(() {
+                                          _generatedLinkOverride =
+                                              buildReferralLink(
+                                            widget.formConfig.referralBaseLink,
+                                            widget.user.phoneNumber,
+                                          );
+                                        });
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content:
+                                                Text('Referral link generated.'),
+                                          ),
+                                        );
+                                      },
+                                      icon: const Icon(Icons.link, color: kNavy),
+                                      label: const Text(
+                                        'Generate Link',
+                                        style: TextStyle(
+                                          color: kNavy,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      style: OutlinedButton.styleFrom(
+                                        side: const BorderSide(color: kNavy),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              );
-                              await _refreshLiveState();
-                            },
-                            icon: const Icon(Icons.admin_panel_settings,
-                                color: Colors.white),
-                            label: const Text(
-                              'Admin Dashboard',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                              ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 46,
+                                    child: ElevatedButton.icon(
+                                      onPressed: () async {
+                                        await Clipboard.setData(
+                                          ClipboardData(
+                                              text: _activeReferralLink),
+                                        );
+                                        if (!context.mounted) return;
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content:
+                                                Text('Referral link copied.'),
+                                          ),
+                                        );
+                                      },
+                                      icon: const Icon(Icons.copy,
+                                          color: Colors.white),
+                                      label: const Text(
+                                        'Copy Link',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: kGreen,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: kNavy,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              ),
+                            const SizedBox(height: 18),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Container(
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: kBgLight,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        const Text(
+                                          'Successful Referrals',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: Colors.black54,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          '${widget.user.successfulReferrals}',
+                                          style: const TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.bold,
+                                            color: kNavy,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Container(
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: kBgLight,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        const Text(
+                                          'Bonus Added',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: Colors.black54,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          '+\$${widget.user.referralEarningsUsd.toStringAsFixed(2)}',
+                                          style: const TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.bold,
+                                            color: kGreen,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 16),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 46,
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            await widget.onLogout();
-                            if (!context.mounted) return;
-                            Navigator.pop(context);
-                          },
-                          icon: const Icon(Icons.logout, color: Colors.red),
-                          label: const Text(
-                            'Log Out',
-                            style: TextStyle(
-                              color: Colors.red,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: Colors.red),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
-                ),
+                    )
+                  : Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        children: [
+                          Card(
+                            color: Colors.white,
+                            child: ListTile(
+                              leading: _buildAvatar(radius: 22),
+                              title: Text(
+                                widget.user.fullName,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold),
+                              ),
+                              subtitle: Text(widget.user.phoneNumber),
+                              trailing: Text(
+                                statusLabel(status),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: isApproved
+                                      ? kGreen
+                                      : status == ApprovalStatus.rejected
+                                          ? Colors.red
+                                          : Colors.amber.shade800,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 46,
+                            child: OutlinedButton.icon(
+                              onPressed: _pickProfileImageFromGallery,
+                              icon: const Icon(Icons.photo_library,
+                                  color: kNavy),
+                              label: const Text(
+                                'Upload Profile Picture from Gallery',
+                                style: TextStyle(
+                                  color: kNavy,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: kNavy),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (widget.user.isAdmin) ...[
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              width: double.infinity,
+                              height: 48,
+                              child: ElevatedButton.icon(
+                                onPressed: () async {
+                                  final latestApps =
+                                      await LoanStore.loadApplications();
+                                  final latestCfg =
+                                      await LoanStore.loadFormConfig();
+                                  if (!context.mounted) return;
+                                  setState(() {
+                                    widget.applications
+                                      ..clear()
+                                      ..addAll(latestApps);
+                                  });
+                                  await Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => AdminDashboardScreen(
+                                        applications: widget.applications,
+                                        formConfig: latestCfg,
+                                        onConfigChanged: widget.onConfigChanged,
+                                        onDecisionChanged: (updatedApp) async {
+                                          if (mounted) setState(() {});
+                                          await LoanStore.saveApplications(
+                                            widget.applications,
+                                            changedRecord: updatedApp,
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  );
+                                  await _refreshLiveState();
+                                },
+                                icon: const Icon(Icons.admin_panel_settings,
+                                    color: Colors.white),
+                                label: const Text(
+                                  'Admin Dashboard',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: kNavy,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 46,
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                await widget.onLogout();
+                                if (!context.mounted) return;
+                                Navigator.pop(context);
+                              },
+                              icon: const Icon(Icons.logout, color: Colors.red),
+                              label: const Text(
+                                'Log Out',
+                                style: TextStyle(
+                                  color: Colors.red,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: Colors.red),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _navIndex,
+        type: BottomNavigationBarType.fixed,
         selectedItemColor: kNavy,
         onTap: (i) {
           setState(() => _navIndex = i);
@@ -1530,6 +1895,8 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
         items: const [
           BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
           BottomNavigationBarItem(icon: Icon(Icons.description), label: 'Loans'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.card_giftcard), label: 'Referral'),
           BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Profile'),
         ],
       ),
@@ -1560,6 +1927,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
 
   FormFieldConfig get _cfg => widget.formConfig;
 
+  double get _maxLoanLimit => widget.user.availableLimitUsd;
+
   late final TextEditingController _fullNameCtrl =
       TextEditingController(text: widget.user.fullName);
   late final TextEditingController _phoneCtrl =
@@ -1578,7 +1947,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
   final TextEditingController _emergencyPhoneCtrl = TextEditingController();
   final TextEditingController _relationshipCtrl = TextEditingController();
 
-  double _loanAmount = 100;
+  late double _loanAmount = _maxLoanLimit >= 100 ? 100 : _maxLoanLimit;
   int _durationDays = 30;
   final TextEditingController _purposeCtrl = TextEditingController();
   final TextEditingController _bankCountryCtrl = TextEditingController();
@@ -1669,8 +2038,25 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
 
   bool get _validDob {
     if (!_cfg.showDob) return true;
-    final re = RegExp(r'^\d{4}-\d{2}-\d{2}$');
-    return re.hasMatch(_dobCtrl.text.trim());
+    final raw = digitsOnly(_dobCtrl.text);
+    if (raw.length != 8) return false;
+    final year = int.tryParse(raw.substring(0, 4)) ?? 0;
+    final month = int.tryParse(raw.substring(4, 6)) ?? 0;
+    final day = int.tryParse(raw.substring(6, 8)) ?? 0;
+    return year >= 1920 &&
+        year <= DateTime.now().year &&
+        month >= 1 &&
+        month <= 12 &&
+        day >= 1 &&
+        day <= 31;
+  }
+
+  String get _normalizedDob {
+    final raw = digitsOnly(_dobCtrl.text);
+    if (raw.length == 8) {
+      return '${raw.substring(0, 4)}-${raw.substring(4, 6)}-${raw.substring(6, 8)}';
+    }
+    return _dobCtrl.text.trim();
   }
 
   bool get _validEmail {
@@ -1740,8 +2126,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
     }
 
     if (_step == 2) {
-      if (_loanAmount <= 0 || _loanAmount > 500) {
-        return 'Loan amount must be between \$50 and \$500.';
+      if (_loanAmount <= 0 || _loanAmount > _maxLoanLimit) {
+        return 'Loan amount must be between \$50 and \$${_maxLoanLimit.toStringAsFixed(2)}.';
       }
       if (_cfg.showPurpose && _purposeCtrl.text.trim().isEmpty) {
         return 'Enter the purpose of the loan.';
@@ -1856,7 +2242,7 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
       accountName: widget.user.fullName,
       accountPhone: widget.user.phoneNumber,
       fullName: _fullNameCtrl.text.trim(),
-      dateOfBirth: _dobCtrl.text.trim().isEmpty ? 'N/A' : _dobCtrl.text.trim(),
+      dateOfBirth: _normalizedDob.isEmpty ? 'N/A' : _normalizedDob,
       gender: _gender ?? 'N/A',
       phoneNumber: _phoneCtrl.text.trim(),
       email: _emailCtrl.text.trim().isEmpty ? 'N/A' : _emailCtrl.text.trim(),
@@ -1910,7 +2296,8 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
     await widget.onSubmit(record);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Application submitted for review.')),
+      const SnackBar(
+          content: Text('Submitted. Status is now Waiting for approval.')),
     );
     Navigator.pop(context);
   }
@@ -2017,7 +2404,11 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               _fieldLabel('Date of Birth (YYYY-MM-DD)'),
               TextField(
                 controller: _dobCtrl,
-                keyboardType: TextInputType.datetime,
+                keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  HyphenatedDateFormatter(),
+                ],
                 onChanged: (_) => setState(() => _stepValidationMessage = null),
                 decoration:
                     payvexInputDecoration('YYYY-MM-DD (e.g. 1998-05-20)'),
@@ -2179,9 +2570,10 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                _fieldLabel('Loan Amount (Max \$500)'),
+                _fieldLabel(
+                    'Loan Amount (Max \$${_maxLoanLimit.toStringAsFixed(2)})'),
                 Text(
-                  '\$${_loanAmount.toStringAsFixed(0)}',
+                  '\$${_loanAmount.toStringAsFixed(2)}',
                   style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -2191,9 +2583,9 @@ class _LoanWizardScreenState extends State<LoanWizardScreen> {
               ],
             ),
             Slider(
-              value: _loanAmount,
+              value: _loanAmount.clamp(50, _maxLoanLimit),
               min: 50,
-              max: 500,
+              max: _maxLoanLimit > 50 ? _maxLoanLimit : 500,
               divisions: 45,
               activeColor: kGreen,
               onChanged: (v) => setState(() {
@@ -2563,7 +2955,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   Future<void> _persistDraft() async {
     _draftConfig.referralBaseLink = _referralLinkCtrl.text.trim().isEmpty
-        ? 'https://payvexloan.app/ref/{code}'
+        ? 'https://payvexloan.app/join?ref={code}'
         : _referralLinkCtrl.text.trim();
     await widget.onConfigChanged(
       FormFieldConfig.fromJson(_draftConfig.toJson()),
@@ -2704,7 +3096,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                 ? kGreen
                                 : app.status == ApprovalStatus.rejected
                                     ? Colors.red
-                                    : kNavy,
+                                    : Colors.amber.shade800,
                           ),
                         ),
                         onTap: () {
@@ -2761,7 +3153,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 ),
                 const SizedBox(height: 14),
                 _configCard(
-                  'Referral Link Settings (USD ${kReferralRewardUsd.toStringAsFixed(2)} Reward)',
+                  'Referral Link Settings (+\$${kReferralBonusUsd.toStringAsFixed(2)} USD per Referral)',
                   [
                     const Text(
                       'Base Referral Link (use {code} where user referral code should appear):',
@@ -2771,7 +3163,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     TextField(
                       controller: _referralLinkCtrl,
                       decoration: payvexInputDecoration(
-                          'https://payvexloan.app/ref/{code}'),
+                          'https://payvexloan.app/join?ref={code}'),
                     ),
                     const SizedBox(height: 10),
                     SizedBox(
