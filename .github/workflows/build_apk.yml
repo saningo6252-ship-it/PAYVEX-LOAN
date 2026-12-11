@@ -31,10 +31,13 @@ jobs:
         run: |
           set -e
           REPO_DIR="$GITHUB_WORKSPACE"
-          BUILD_DIR="$HOME/payvex_clean_app"
+          BUILD_DIR="$HOME/payvex_build"
 
           rm -rf "$BUILD_DIR"
-          flutter create -t app --platforms=android --project-name payvex_loan --org com.payvex "$BUILD_DIR"
+          flutter create -t app --platforms=android "$BUILD_DIR"
+
+          cd "$BUILD_DIR"
+          flutter pub add file_picker shared_preferences
 
           if [ -f "$REPO_DIR/lib/main.dart" ]; then
             cp "$REPO_DIR/lib/main.dart" "$BUILD_DIR/lib/main.dart"
@@ -49,11 +52,11 @@ jobs:
           from pathlib import Path
           import re
 
-          android_dir = Path(r"'"$BUILD_DIR"'") / "android"
-          for p in android_dir.rglob("*"):
-              if p.is_file() and p.suffix in {".gradle", ".kts", ".properties"}:
+          app_dir = Path(r"'"$BUILD_DIR"'") / "android" / "app"
+          for name in ("build.gradle", "build.gradle.kts"):
+              p = app_dir / name
+              if p.exists():
                   txt = p.read_text(encoding="utf-8", errors="ignore")
-                  txt = txt.replace("lutter.", "flutter.").replace("lutter", "flutter")
                   txt = re.sub(r"\bcompileSdk\s*=?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
                   txt = re.sub(r"\bcompileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
                   txt = re.sub(r"\btargetSdk\s*=?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk = 36", txt)
@@ -61,8 +64,6 @@ jobs:
                   p.write_text(txt, encoding="utf-8")
           '
 
-          cd "$BUILD_DIR"
-          flutter pub add file_picker shared_preferences
           flutter pub get
           flutter build apk --release
 
