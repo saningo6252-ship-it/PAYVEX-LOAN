@@ -80,6 +80,14 @@ String? extractReferralCode(String raw) {
   return null;
 }
 
+Future<FilePickerResult?> pickImageSafe() async {
+  try {
+    return await FilePicker.pickFiles(type: FileType.image);
+  } catch (_) {
+    return null;
+  }
+}
+
 class HyphenatedDateFormatter extends TextInputFormatter {
   @override
   TextEditingValue formatEditUpdate(
@@ -923,7 +931,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _pickAvatar() async {
-    final res = await FilePicker.platform.pickFiles(type: FileType.image);
+    final res = await pickImageSafe();
     final path = res?.files.single.path;
     if (path != null && path.isNotEmpty) {
       setState(() => widget.user.profileImagePath = path);
@@ -1513,7 +1521,7 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
   }
 
   Future<void> _pickDoc(ValueChanged<String> done) async {
-    final res = await FilePicker.platform.pickFiles(type: FileType.image);
+    final res = await pickImageSafe();
     if (res != null && res.files.single.name.isNotEmpty) {
       setState(() {
         _error = null;
