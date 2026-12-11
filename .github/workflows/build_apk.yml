@@ -27,41 +27,41 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Build release APK
+      - name: Build release APK in clean Flutter project
         run: |
           set -e
           WORKDIR="/tmp/payvex_build"
           rm -rf "$WORKDIR"
           flutter create -t app --platforms=android --project-name payvex_loan --org com.payvex "$WORKDIR"
 
-          cd "$WORKDIR"
-          flutter pub add file_picker shared_preferences
-
-          if [ -f "$GITHUB_WORKSPACE/lib/main.dart" ]; then
-            cp "$GITHUB_WORKSPACE/lib/main.dart" "$WORKDIR/lib/main.dart"
+          if [ -f "pubspec.yaml" ]; then
+            cp pubspec.yaml "$WORKDIR/pubspec.yaml"
           fi
-          if [ -d "$GITHUB_WORKSPACE/assets" ]; then
+          if [ -d "lib" ]; then
+            rm -rf "$WORKDIR/lib"
+            cp -r lib "$WORKDIR/lib"
+          fi
+          if [ -d "assets" ]; then
             rm -rf "$WORKDIR/assets"
-            cp -r "$GITHUB_WORKSPACE/assets" "$WORKDIR/assets"
+            cp -r assets "$WORKDIR/assets"
           fi
 
           python3 -c '
           from pathlib import Path
           import re
 
-          app_gradle = Path("/tmp/payvex_build/android/app/build.gradle")
-          if app_gradle.exists():
-              txt = app_gradle.read_text(encoding="utf-8", errors="ignore")
-              txt = txt.replace("lutter.", "flutter.")
-              txt = re.sub(r"\bcompileSdk\s*=?\s*flutter\.compileSdkVersion", "compileSdk = 36", txt)
-              txt = re.sub(r"\bcompileSdk\s*=?\s*\d+", "compileSdk = 36", txt)
-              txt = re.sub(r"\bcompileSdkVersion\s+flutter\.compileSdkVersion", "compileSdkVersion 36", txt)
-              txt = re.sub(r"\bcompileSdkVersion\s+\d+", "compileSdkVersion 36", txt)
-              txt = re.sub(r"\btargetSdk\s*=?\s*flutter\.targetSdkVersion", "targetSdk = 36", txt)
-              txt = re.sub(r"\btargetSdk\s*=?\s*\d+", "targetSdk = 36", txt)
-              app_gradle.write_text(txt, encoding="utf-8")
+          for p in Path("/tmp/payvex_build/android").rglob("build.gradle*"):
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              txt = txt.replace("lutter.", "flutter.").replace("lutter", "flutter")
+              txt = re.sub(r"compileSdk\s*=?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
+              txt = re.sub(r"compileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
+              txt = re.sub(r"targetSdk\s*=?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk = 36", txt)
+              txt = re.sub(r"targetSdkVersion\s+(?:flutter\.targetSdkVersion|\d+)", "targetSdkVersion 36", txt)
+              p.write_text(txt, encoding="utf-8")
           '
 
+          cd "$WORKDIR"
+          flutter pub get
           flutter build apk --release
 
           mkdir -p "$GITHUB_WORKSPACE/build/app/outputs/flutter-apk"
