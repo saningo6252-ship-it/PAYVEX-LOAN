@@ -1548,7 +1548,9 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
       setState(() => _error = err);
       return;
     }
-    if (_submitting) return;
+    if (_submitting) {
+      return;
+    }
     setState(() {
       _submitting = true;
       _error = null;
@@ -1601,7 +1603,9 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
     );
 
     await widget.onSubmit(rec);
-    if (!mounted) return;
+    if (!mounted) {
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Submitted: Waiting for approval')),
     );
