@@ -27,45 +27,31 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Build release APK in clean Flutter project
+      - name: Prepare Android project
         run: |
           set -e
-          WORKDIR="/tmp/payvex_build"
-          rm -rf "$WORKDIR"
-          flutter create -t app --platforms=android --project-name payvex_loan --org com.payvex "$WORKDIR"
-
-          if [ -f "pubspec.yaml" ]; then
-            cp pubspec.yaml "$WORKDIR/pubspec.yaml"
-          fi
-          if [ -d "lib" ]; then
-            rm -rf "$WORKDIR/lib"
-            cp -r lib "$WORKDIR/lib"
-          fi
-          if [ -d "assets" ]; then
-            rm -rf "$WORKDIR/assets"
-            cp -r assets "$WORKDIR/assets"
-          fi
+          rm -rf android
+          flutter create --platforms=android --project-name payvex_loan --org com.payvex .
 
           python3 -c '
           from pathlib import Path
           import re
 
-          for p in Path("/tmp/payvex_build/android").rglob("build.gradle*"):
+          for p in Path("android").rglob("build.gradle*"):
               txt = p.read_text(encoding="utf-8", errors="ignore")
               txt = txt.replace("lutter.", "flutter.").replace("lutter", "flutter")
-              txt = re.sub(r"compileSdk\s*=?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
-              txt = re.sub(r"compileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
-              txt = re.sub(r"targetSdk\s*=?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk = 36", txt)
-              txt = re.sub(r"targetSdkVersion\s+(?:flutter\.targetSdkVersion|\d+)", "targetSdkVersion 36", txt)
+              txt = re.sub(r"\bcompileSdk\s*=?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
+              txt = re.sub(r"\bcompileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
+              txt = re.sub(r"\btargetSdk\s*=?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk = 36", txt)
+              txt = re.sub(r"\btargetSdkVersion\s+(?:flutter\.targetSdkVersion|\d+)", "targetSdkVersion 36", txt)
               p.write_text(txt, encoding="utf-8")
           '
 
-          cd "$WORKDIR"
-          flutter pub get
-          flutter build apk --release
+      - name: Install dependencies
+        run: flutter pub get
 
-          mkdir -p "$GITHUB_WORKSPACE/build/app/outputs/flutter-apk"
-          cp "$WORKDIR/build/app/outputs/flutter-apk/app-release.apk" "$GITHUB_WORKSPACE/build/app/outputs/flutter-apk/app-release.apk"
+      - name: Build release APK
+        run: flutter build apk --release
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
