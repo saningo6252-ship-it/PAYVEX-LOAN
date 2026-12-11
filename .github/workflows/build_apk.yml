@@ -30,31 +30,27 @@ jobs:
       - name: Build release APK
         run: |
           set -e
-          SRC_DIR="$PWD"
-          APP_DIR="$(mktemp -d)/payvex_loan"
+          REPO_DIR="$GITHUB_WORKSPACE"
+          BUILD_DIR="$HOME/payvex_clean_app"
 
-          flutter create -t app --platforms=android --project-name payvex_loan --org com.payvex "$APP_DIR"
+          rm -rf "$BUILD_DIR"
+          flutter create -t app --platforms=android --project-name payvex_loan --org com.payvex "$BUILD_DIR"
 
-          if [ -f "$SRC_DIR/pubspec.yaml" ]; then
-            cp "$SRC_DIR/pubspec.yaml" "$APP_DIR/pubspec.yaml"
+          if [ -f "$REPO_DIR/lib/main.dart" ]; then
+            cp "$REPO_DIR/lib/main.dart" "$BUILD_DIR/lib/main.dart"
           fi
 
-          if [ -d "$SRC_DIR/lib" ]; then
-            rm -rf "$APP_DIR/lib"
-            cp -r "$SRC_DIR/lib" "$APP_DIR/lib"
-          fi
-
-          if [ -d "$SRC_DIR/assets" ]; then
-            rm -rf "$APP_DIR/assets"
-            cp -r "$SRC_DIR/assets" "$APP_DIR/assets"
+          if [ -d "$REPO_DIR/assets" ]; then
+            rm -rf "$BUILD_DIR/assets"
+            cp -r "$REPO_DIR/assets" "$BUILD_DIR/assets"
           fi
 
           python3 -c '
           from pathlib import Path
           import re
 
-          root = Path(r"'"$APP_DIR"'") / "android"
-          for p in root.rglob("*"):
+          android_dir = Path(r"'"$BUILD_DIR"'") / "android"
+          for p in android_dir.rglob("*"):
               if p.is_file() and p.suffix in {".gradle", ".kts", ".properties"}:
                   txt = p.read_text(encoding="utf-8", errors="ignore")
                   txt = txt.replace("lutter.", "flutter.").replace("lutter", "flutter")
@@ -65,12 +61,13 @@ jobs:
                   p.write_text(txt, encoding="utf-8")
           '
 
-          cd "$APP_DIR"
+          cd "$BUILD_DIR"
+          flutter pub add file_picker shared_preferences
           flutter pub get
           flutter build apk --release
 
-          mkdir -p "$SRC_DIR/build/app/outputs/flutter-apk"
-          cp "$APP_DIR/build/app/outputs/flutter-apk/app-release.apk" "$SRC_DIR/build/app/outputs/flutter-apk/app-release.apk"
+          mkdir -p "$REPO_DIR/build/app/outputs/flutter-apk"
+          cp "$BUILD_DIR/build/app/outputs/flutter-apk/app-release.apk" "$REPO_DIR/build/app/outputs/flutter-apk/app-release.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
