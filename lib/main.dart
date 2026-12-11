@@ -80,9 +80,20 @@ String? extractReferralCode(String raw) {
   return null;
 }
 
-Future<FilePickerResult?> pickImageSafe() async {
+Future?> pickImageSafe() async {
   try {
-    return await FilePicker.pickFiles(type: FileType.image);
+    final dynamic res = await FilePicker.pickFiles(type: FileType.image);
+    if (res == null) return null;
+    final dynamic files = res.files;
+    if (files == null || files.isEmpty) return null;
+    final dynamic first = files.first;
+    final String name = (first.name ?? '').toString();
+    final String path = (first.path ?? '').toString();
+    if (name.isEmpty && path.isEmpty) return null;
+    return {
+      'name': name.isNotEmpty ? name : path.split('/').last,
+      'path': path,
+    };
   } catch (_) {
     return null;
   }
@@ -931,8 +942,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _pickAvatar() async {
-    final res = await pickImageSafe();
-    final path = res?.files.single.path;
+    final picked = await pickImageSafe();
+    final path = picked?['path'];
     if (path != null && path.isNotEmpty) {
       setState(() => widget.user.profileImagePath = path);
       await widget.onUserChanged(widget.user);
@@ -1521,11 +1532,12 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
   }
 
   Future<void> _pickDoc(ValueChanged<String> done) async {
-    final res = await pickImageSafe();
-    if (res != null && res.files.single.name.isNotEmpty) {
+    final picked = await pickImageSafe();
+    final name = picked?['name'];
+    if (name != null && name.isNotEmpty) {
       setState(() {
         _error = null;
-        done(res.files.single.name);
+        done(name);
       });
     }
   }
