@@ -18,10 +18,10 @@ const Color kGreen = Color(0xFF00C853);
 const Color kBgLight = Color(0xFFF4F6F9);
 const Color kBorderGray = Color(0xFFD0D7DE);
 
-const String kStorageAppsKey = 'payvex_apps_v2';
-const String kStorageUsersKey = 'payvex_users_v2';
-const String kStorageUserKey = 'payvex_current_user_v2';
-const String kStorageConfigKey = 'payvex_config_v2';
+const String kStorageAppsKey = 'payvex_apps_v3';
+const String kStorageUsersKey = 'payvex_users_v3';
+const String kStorageUserKey = 'payvex_current_user_v3';
+const String kStorageConfigKey = 'payvex_config_v3';
 
 const String kAdminName = 'meshack';
 const String kAdminCanonicalPhone = '794363801';
@@ -984,7 +984,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  int _tab = 0; // 0 = Home, 1 = Loans, 2 = Profile
+  int _tab = 0;
   bool _showReferCard = false;
   String? _generatedLink;
 
@@ -1160,7 +1160,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'Referral Bonus: +\$${widget.user.referralEarningsUsd.toStringAsFixed(2)} (${widget.user.successfulReferrals} referral(s) • \$${kReferralBonusUsd.toStringAsFixed(2)} each)',
+                          'Referral Amount: +\$${widget.user.referralEarningsUsd.toStringAsFixed(2)} (${widget.user.successfulReferrals} referral(s) • \$${kReferralBonusUsd.toStringAsFixed(2)} each)',
                           style: const TextStyle(
                             color: kGreen,
                             fontSize: 12,
