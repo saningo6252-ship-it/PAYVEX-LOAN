@@ -1,577 +1,13 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const PayvexLoanApp());
-}
-
-const Color kNavy = Color(0xFF0A192F);
-const Color kNavyLight = Color(0xFF172A45);
-const Color kGreen = Color(0xFF00C853);
-const Color kBgLight = Color(0xFFF4F6F9);
-const Color kBorderGray = Color(0xFFD0D7DE);
-
-const String kStorageAppsKey = 'payvex_apps_v3';
-const String kStorageUsersKey = 'payvex_users_v3';
-const String kStorageUserKey = 'payvex_current_user_v3';
-const String kStorageConfigKey = 'payvex_config_v3';
-
-const String kAdminName = 'meshack';
-const String kAdminCanonicalPhone = '794363801';
-const String kAdminPassword = '3690';
-
-const double kBaseLoanLimitUsd = 500.0;
-const double kReferralBonusUsd = 0.89;
-
-String digitsOnly(String input) => input.replaceAll(RegExp(r'\D'), '');
-
-String canonicalPhone(String input) {
-  final d = digitsOnly(input);
-  return d.length >= 9 ? d.substring(d.length - 9) : d;
-}
-
-bool isAdminCredentials(String name, String phone, String password) {
-  return name.trim().toLowerCase() == kAdminName &&
-      canonicalPhone(phone) == kAdminCanonicalPhone &&
-      password.trim() == kAdminPassword;
-}
-
-String referralCodeForPhone(String phone) {
-  final d = canonicalPhone(phone);
-  return d.isNotEmpty ? 'PVX$d' : 'PVXUSER';
-}
-
-String buildReferralLink(String template, String phone) {
-  final code = referralCodeForPhone(phone);
-  final clean = template.trim();
-  if (clean.isEmpty) {
-    return 'https://payvexloan.app/join?ref=$code';
-  }
-  if (clean.contains('{code}')) {
-    return clean.replaceAll('{code}', code);
-  }
-  if (clean.contains('ref=')) {
-    return clean;
-  }
-  final sep = clean.contains('?') ? '&' : '?';
-  return '$clean${sep}ref=$code';
-}
-
-String? extractReferralCode(String raw) {
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
-  final uri = Uri.tryParse(trimmed);
-  final qRef = uri?.queryParameters['ref']?.trim().toUpperCase();
-  if (qRef != null && qRef.isNotEmpty) return qRef;
-
-  final match = RegExp(r'ref=([A-Za-z0-9_-]+)', caseSensitive: false)
-      .firstMatch(trimmed);
-  if (match != null) return match.group(1)!.trim().toUpperCase();
-
-  if (trimmed.toUpperCase().startsWith('PVX')) {
-    return trimmed.toUpperCase();
-  }
-  final pDigits = canonicalPhone(trimmed);
-  if (pDigits.length >= 7) return 'PVX$pDigits';
-  return null;
-}
-
-Future?> pickImageSafe() async {
-  try {
-    final dynamic res = await FilePicker.pickFiles(type: FileType.image);
-    if (res == null) return null;
-    final dynamic files = res.files;
-    if (files == null || files.isEmpty) return null;
-    final dynamic first = files.first;
-    final String name = (first.name ?? '').toString();
-    final String path = (first.path ?? '').toString();
-    if (name.isEmpty && path.isEmpty) return null;
-    return {
-      'name': name.isNotEmpty ? name : path.split('/').last,
-      'path': path,
-    };
-  } catch (_) {
-    return null;
-  }
-}
-
-class HyphenatedDateFormatter extends TextInputFormatter {
-  @override
-  TextEditingValue formatEditUpdate(
-    TextEditingValue oldValue,
-    TextEditingValue newValue,
-  ) {
-    final raw = digitsOnly(newValue.text);
-    final clamped = raw.length > 8 ? raw.substring(0, 8) : raw;
-    final buf = StringBuffer();
-    for (int i = 0; i < clamped.length; i++) {
-      if (i == 4 || i == 6) {
-        buf.write('-');
-      }
-      buf.write(clamped[i]);
-    }
-    final formatted = buf.toString();
-    return TextEditingValue(
-      text: formatted,
-      selection: TextSelection.collapsed(offset: formatted.length),
-    );
-  }
-}
-
-class CustomDetailItem {
-  String id;
-  String title;
-  String value;
-  bool enabled;
-
-  CustomDetailItem({
-    required this.id,
-    required this.title,
-    required this.value,
-    this.enabled = true,
-  });
-
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'title': title,
-        'value': value,
-        'enabled': enabled,
-      };
-
-  factory CustomDetailItem.fromJson(Map<String, dynamic> json) {
-    return CustomDetailItem(
-      id: json['id'] as String? ?? '',
-      title: json['title'] as String? ?? '',
-      value: json['value'] as String? ?? '',
-      enabled: json['enabled'] as bool? ?? true,
-    );
-  }
-}
-
-class AppConfig {
-  String referralBaseLink;
-  List<CustomDetailItem> customDetails;
-
-  AppConfig({
-    this.referralBaseLink = 'https://payvexloan.app/join?ref={code}',
-    List<CustomDetailItem>? customDetails,
-  }) : customDetails = customDetails ?? [];
-
-  Map<String, dynamic> toJson() => {
-        'referralBaseLink': referralBaseLink,
-        'customDetails': customDetails.map((e) => e.toJson()).toList(),
-      };
-
-  factory AppConfig.fromJson(Map<String, dynamic> json) {
-    final list = (json['customDetails'] as List<dynamic>? ?? [])
-        .map((e) => CustomDetailItem.fromJson(e as Map<String, dynamic>))
-        .toList();
-    return AppConfig(
-      referralBaseLink:
-          (json['referralBaseLink'] as String?)?.trim().isNotEmpty == true
-              ? (json['referralBaseLink'] as String).trim()
-              : 'https://payvexloan.app/join?ref={code}',
-      customDetails: list,
-    );
-  }
-}
-
-enum ApprovalStatus {
-  unverifiedPending,
-  submittedPendingReview,
-  approved,
-  rejected,
-}
-
-String statusLabel(ApprovalStatus s) {
-  switch (s) {
-    case ApprovalStatus.unverifiedPending:
-      return 'Unverified';
-    case ApprovalStatus.submittedPendingReview:
-      return 'Waiting for approval';
-    case ApprovalStatus.approved:
-      return 'Approved';
-    case ApprovalStatus.rejected:
-      return 'Rejected';
-  }
-}
-
-Color statusBadgeColor(ApprovalStatus s) {
-  switch (s) {
-    case ApprovalStatus.approved:
-      return kGreen;
-    case ApprovalStatus.rejected:
-      return Colors.red;
-    case ApprovalStatus.submittedPendingReview:
-      return Colors.amber.shade400;
-    case ApprovalStatus.unverifiedPending:
-      return Colors.white70;
-  }
-}
-
-class UserAccount {
-  final String fullName;
-  final String phoneNumber;
-  final String password;
-  String? profileImagePath;
-  bool isAdmin;
-  ApprovalStatus status;
-  String? referredByCode;
-  bool referralRewardClaimed;
-  int successfulReferrals;
-  double referralEarningsUsd;
-
-  UserAccount({
-    required this.fullName,
-    required this.phoneNumber,
-    required this.password,
-    this.profileImagePath,
-    this.isAdmin = false,
-    this.status = ApprovalStatus.unverifiedPending,
-    this.referredByCode,
-    this.referralRewardClaimed = false,
-    this.successfulReferrals = 0,
-    this.referralEarningsUsd = 0.0,
-  });
-
-  double get availableLimitUsd => kBaseLoanLimitUsd + referralEarningsUsd;
-
-  Map<String, dynamic> toJson() => {
-        'fullName': fullName,
-        'phoneNumber': phoneNumber,
-        'password': password,
-        'profileImagePath': profileImagePath,
-        'isAdmin': isAdmin,
-        'status': status.name,
-        'referredByCode': referredByCode,
-        'referralRewardClaimed': referralRewardClaimed,
-        'successfulReferrals': successfulReferrals,
-        'referralEarningsUsd': referralEarningsUsd,
-      };
-
-  factory UserAccount.fromJson(Map<String, dynamic> json) {
-    return UserAccount(
-      fullName: json['fullName'] as String? ?? '',
-      phoneNumber: json['phoneNumber'] as String? ?? '',
-      password: json['password'] as String? ?? '',
-      profileImagePath: json['profileImagePath'] as String?,
-      isAdmin: json['isAdmin'] as bool? ?? false,
-      status: ApprovalStatus.values.firstWhere(
-        (e) => e.name == json['status'],
-        orElse: () => ApprovalStatus.unverifiedPending,
-      ),
-      referredByCode: json['referredByCode'] as String?,
-      referralRewardClaimed: json['referralRewardClaimed'] as bool? ?? false,
-      successfulReferrals: (json['successfulReferrals'] as num?)?.toInt() ?? 0,
-      referralEarningsUsd:
-          (json['referralEarningsUsd'] as num?)?.toDouble() ?? 0.0,
-    );
-  }
-}
-
-class LoanApplicationRecord {
-  final String applicationId;
-  final int submittedAtMs;
-  final String accountName;
-  final String accountPhone;
-  final String fullName;
-  final String dateOfBirth;
-  final String gender;
-  final String phoneNumber;
-  final String email;
-  final String country;
-  final String city;
-  final String postalCode;
-  final String employmentStatus;
-  final String employerOrBusiness;
-  final String monthlyIncome;
-  final String emergencyContactName;
-  final String emergencyContactPhone;
-  final String relationship;
-  final double loanAmountUsd;
-  final int durationDays;
-  final String loanPurpose;
-  final String bankCountry;
-  final String bankName;
-  final String accountHolderName;
-  final String accountNumberOrIban;
-  final String swiftOrRouting;
-  final String idType;
-  final String frontIdFileName;
-  final String backIdFileName;
-  final String selfieFileName;
-  final bool agreementAccepted;
-  final String pinCode;
-  final String? referredByCode;
-  final Map<String, String> extraDetails;
-  ApprovalStatus status;
-
-  LoanApplicationRecord({
-    required this.applicationId,
-    required this.submittedAtMs,
-    required this.accountName,
-    required this.accountPhone,
-    required this.fullName,
-    required this.dateOfBirth,
-    required this.gender,
-    required this.phoneNumber,
-    required this.email,
-    required this.country,
-    required this.city,
-    required this.postalCode,
-    required this.employmentStatus,
-    required this.employerOrBusiness,
-    required this.monthlyIncome,
-    required this.emergencyContactName,
-    required this.emergencyContactPhone,
-    required this.relationship,
-    required this.loanAmountUsd,
-    required this.durationDays,
-    required this.loanPurpose,
-    required this.bankCountry,
-    required this.bankName,
-    required this.accountHolderName,
-    required this.accountNumberOrIban,
-    required this.swiftOrRouting,
-    required this.idType,
-    required this.frontIdFileName,
-    required this.backIdFileName,
-    required this.selfieFileName,
-    required this.agreementAccepted,
-    required this.pinCode,
-    this.referredByCode,
-    this.extraDetails = const {},
-    this.status = ApprovalStatus.submittedPendingReview,
-  });
-
-  Map<String, dynamic> toJson() => {
-        'applicationId': applicationId,
-        'submittedAtMs': submittedAtMs,
-        'accountName': accountName,
-        'accountPhone': accountPhone,
-        'fullName': fullName,
-        'dateOfBirth': dateOfBirth,
-        'gender': gender,
-        'phoneNumber': phoneNumber,
-        'email': email,
-        'country': country,
-        'city': city,
-        'postalCode': postalCode,
-        'employmentStatus': employmentStatus,
-        'employerOrBusiness': employerOrBusiness,
-        'monthlyIncome': monthlyIncome,
-        'emergencyContactName': emergencyContactName,
-        'emergencyContactPhone': emergencyContactPhone,
-        'relationship': relationship,
-        'loanAmountUsd': loanAmountUsd,
-        'durationDays': durationDays,
-        'loanPurpose': loanPurpose,
-        'bankCountry': bankCountry,
-        'bankName': bankName,
-        'accountHolderName': accountHolderName,
-        'accountNumberOrIban': accountNumberOrIban,
-        'swiftOrRouting': swiftOrRouting,
-        'idType': idType,
-        'frontIdFileName': frontIdFileName,
-        'backIdFileName': backIdFileName,
-        'selfieFileName': selfieFileName,
-        'agreementAccepted': agreementAccepted,
-        'pinCode': pinCode,
-        'referredByCode': referredByCode,
-        'extraDetails': extraDetails,
-        'status': status.name,
-      };
-
-  factory LoanApplicationRecord.fromJson(Map<String, dynamic> json) {
-    final appId = json['applicationId'] as String? ?? '';
-    final ms = int.tryParse(appId.replaceFirst('PVX-', '')) ?? 0;
-    final rawExtra = json['extraDetails'] as Map<String, dynamic>? ?? {};
-    return LoanApplicationRecord(
-      applicationId: appId,
-      submittedAtMs: (json['submittedAtMs'] as num?)?.toInt() ?? ms,
-      accountName: json['accountName'] as String? ?? '',
-      accountPhone: json['accountPhone'] as String? ?? '',
-      fullName: json['fullName'] as String? ?? '',
-      dateOfBirth: json['dateOfBirth'] as String? ?? '',
-      gender: json['gender'] as String? ?? '',
-      phoneNumber: json['phoneNumber'] as String? ?? '',
-      email: json['email'] as String? ?? '',
-      country: json['country'] as String? ?? '',
-      city: json['city'] as String? ?? '',
-      postalCode: json['postalCode'] as String? ?? '',
-      employmentStatus: json['employmentStatus'] as String? ?? '',
-      employerOrBusiness: json['employerOrBusiness'] as String? ?? '',
-      monthlyIncome: json['monthlyIncome'] as String? ?? '',
-      emergencyContactName: json['emergencyContactName'] as String? ?? '',
-      emergencyContactPhone: json['emergencyContactPhone'] as String? ?? '',
-      relationship: json['relationship'] as String? ?? '',
-      loanAmountUsd: (json['loanAmountUsd'] as num?)?.toDouble() ?? 0,
-      durationDays: (json['durationDays'] as num?)?.toInt() ?? 30,
-      loanPurpose: json['loanPurpose'] as String? ?? '',
-      bankCountry: json['bankCountry'] as String? ?? '',
-      bankName: json['bankName'] as String? ?? '',
-      accountHolderName: json['accountHolderName'] as String? ?? '',
-      accountNumberOrIban: json['accountNumberOrIban'] as String? ?? '',
-      swiftOrRouting: json['swiftOrRouting'] as String? ?? '',
-      idType: json['idType'] as String? ?? '',
-      frontIdFileName: json['frontIdFileName'] as String? ?? '',
-      backIdFileName: json['backIdFileName'] as String? ?? '',
-      selfieFileName: json['selfieFileName'] as String? ?? '',
-      agreementAccepted: json['agreementAccepted'] as bool? ?? false,
-      pinCode: json['pinCode'] as String? ?? '',
-      referredByCode: json['referredByCode'] as String?,
-      extraDetails: rawExtra.map((k, v) => MapEntry(k, v?.toString() ?? '')),
-      status: ApprovalStatus.values.firstWhere(
-        (e) => e.name == json['status'],
-        orElse: () => ApprovalStatus.submittedPendingReview,
-      ),
-    );
-  }
-}
-
-class LocalStore {
-  static Future<List<LoanApplicationRecord>> loadApps() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(kStorageAppsKey);
-    if (raw == null || raw.isEmpty) return [];
-    final list = (jsonDecode(raw) as List<dynamic>)
-        .map((e) => LoanApplicationRecord.fromJson(e as Map<String, dynamic>))
-        .toList()
-      ..sort((a, b) => b.submittedAtMs.compareTo(a.submittedAtMs));
-    return list;
-  }
-
-  static Future<void> saveApps(List<LoanApplicationRecord> apps) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      kStorageAppsKey,
-      jsonEncode(apps.map((e) => e.toJson()).toList()),
-    );
-  }
-
-  static Future<List<UserAccount>> loadAllUsers() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(kStorageUsersKey);
-    if (raw == null || raw.isEmpty) return [];
-    return (jsonDecode(raw) as List<dynamic>)
-        .map((e) => UserAccount.fromJson(e as Map<String, dynamic>))
-        .toList();
-  }
-
-  static Future<void> saveAllUsers(List<UserAccount> users) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      kStorageUsersKey,
-      jsonEncode(users.map((e) => e.toJson()).toList()),
-    );
-  }
-
-  static Future<UserAccount?> loadUser() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(kStorageUserKey);
-    if (raw == null || raw.isEmpty) return null;
-    return UserAccount.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-  }
-
-  static Future<void> saveUser(UserAccount? user) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (user == null) {
-      await prefs.remove(kStorageUserKey);
-      return;
-    }
-    await prefs.setString(kStorageUserKey, jsonEncode(user.toJson()));
-    final users = await loadAllUsers();
-    final idx = users.indexWhere(
-      (u) => canonicalPhone(u.phoneNumber) == canonicalPhone(user.phoneNumber),
-    );
-    if (idx >= 0) {
-      users[idx] = user;
-    } else {
-      users.add(user);
-    }
-    await saveAllUsers(users);
-  }
-
-  static Future<bool> creditReferralOnSubmission({
-    required String applicantPhone,
-    required String? refCode,
-  }) async {
-    final cleanCode = extractReferralCode(refCode ?? '');
-    if (cleanCode == null || cleanCode.isEmpty) return false;
-
-    final users = await loadAllUsers();
-    final current = await loadUser();
-
-    int applicantIdx = users.indexWhere(
-      (u) => canonicalPhone(u.phoneNumber) == canonicalPhone(applicantPhone),
-    );
-
-    if (applicantIdx >= 0 && users[applicantIdx].referralRewardClaimed) {
-      return false;
-    }
-
-    bool credited = false;
-    for (int i = 0; i < users.length; i++) {
-      if (referralCodeForPhone(users[i].phoneNumber).toUpperCase() ==
-          cleanCode.toUpperCase()) {
-        if (canonicalPhone(users[i].phoneNumber) ==
-            canonicalPhone(applicantPhone)) {
-          return false;
-        }
-        users[i].successfulReferrals += 1;
-        users[i].referralEarningsUsd += kReferralBonusUsd;
-        credited = true;
-
-        if (current != null &&
-            canonicalPhone(current.phoneNumber) ==
-                canonicalPhone(users[i].phoneNumber)) {
-          current.successfulReferrals = users[i].successfulReferrals;
-          current.referralEarningsUsd = users[i].referralEarningsUsd;
-          await prefsSaveCurrentOnly(current);
-        }
-        break;
-      }
-    }
-
-    if (applicantIdx >= 0) {
-      users[applicantIdx].referralRewardClaimed = true;
-      users[applicantIdx].referredByCode = cleanCode;
-      if (current != null &&
-          canonicalPhone(current.phoneNumber) ==
-              canonicalPhone(applicantPhone)) {
-        current.referralRewardClaimed = true;
-        current.referredByCode = cleanCode;
-        await prefsSaveCurrentOnly(current);
-      }
-    }
-
-    await saveAllUsers(users);
-    return credited;
-  }
-
-  static Future<void> prefsSaveCurrentOnly(UserAccount u) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(kStorageUserKey, jsonEncode(u.toJson()));
-  }
-
-  static Future<AppConfig> loadConfig() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(kStorageConfigKey);
-    if (raw == null || raw.isEmpty) return AppConfig();
-    return AppConfig.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-  }
-
-  static Future<void> saveConfig(AppConfig cfg) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(kStorageConfigKey, jsonEncode(cfg.toJson()));
-  }
 }
 
 class PayvexLoanApp extends StatelessWidget {
@@ -583,1867 +19,1712 @@ class PayvexLoanApp extends StatelessWidget {
       title: 'Payvex Loan',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        primaryColor: kNavy,
-        scaffoldBackgroundColor: kBgLight,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: kNavy,
-          primary: kNavy,
-          secondary: kGreen,
+          seedColor: const Color(0xFF0F766E),
+          primary: const Color(0xFF0F766E),
+          secondary: const Color(0xFF059669),
         ),
         useMaterial3: true,
+        inputDecorationTheme: InputDecorationTheme(
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        ),
       ),
-      home: const AuthScreen(),
+      home: const RootGateScreen(),
     );
   }
 }
 
-class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key});
+// ==================== CONSTANTS & STORAGE ====================
+class AdminConfig {
+  static const String name = 'Loice Cherotich Marusoi';
+  static const List<String> phones = ['0794363801', '0794 363801'];
+  static const String pin = '3690';
 
-  @override
-  State<AuthScreen> createState() => _AuthScreenState();
+  static String normalize(String p) => p.replaceAll(RegExp(r'\s+'), '').trim();
+  static bool isAdminPhone(String p) =>
+      phones.map(normalize).contains(normalize(p));
 }
 
-class _AuthScreenState extends State<AuthScreen> {
-  final TextEditingController _nameCtrl = TextEditingController();
-  final TextEditingController _phoneCtrl = TextEditingController();
-  final TextEditingController _passwordCtrl = TextEditingController();
-  final TextEditingController _refCtrl = TextEditingController();
+class StorageKeys {
+  static const String users = 'payvex_users_v1';
+  static const String apps = 'payvex_apps_v1';
+  static const String session = 'payvex_session_v1';
+  static const String settings = 'payvex_settings_v1';
+}
 
-  List<LoanApplicationRecord> _apps = [];
-  List<UserAccount> _users = [];
-  AppConfig _config = AppConfig();
-  UserAccount? _savedUser;
-  bool _isLogin = false;
+class AppStore {
+  static Future<SharedPreferences> _prefs() => SharedPreferences.getInstance();
+
+  static Future<List>> getUsers() async {
+    final p = await _prefs();
+    final raw = p.getString(StorageKeys.users);
+    if (raw == null) return [];
+    return List>.from(jsonDecode(raw));
+  }
+
+  static Future<void> saveUsers(List> users) async {
+    final p = await _prefs();
+    await p.setString(StorageKeys.users, jsonEncode(users));
+  }
+
+  static Future<List>> getApps() async {
+    final p = await _prefs();
+    final raw = p.getString(StorageKeys.apps);
+    if (raw == null) return [];
+    return List>.from(jsonDecode(raw));
+  }
+
+  static Future<void> saveApps(List> apps) async {
+    final p = await _prefs();
+    await p.setString(StorageKeys.apps, jsonEncode(apps));
+  }
+
+  static Future> getSettings() async {
+    final p = await _prefs();
+    final raw = p.getString(StorageKeys.settings);
+    if (raw == null) {
+      final def = {
+        'baseReferralUrl': 'https://payvexloan.app/invite?ref=',
+        'customFields': <String>[],
+      };
+      await p.setString(StorageKeys.settings, jsonEncode(def));
+      return def;
+    }
+    return Map<String, dynamic>.from(jsonDecode(raw));
+  }
+
+  static Future<void> saveSettings(Map<String, dynamic> settings) async {
+    final p = await _prefs();
+    await p.setString(StorageKeys.settings, jsonEncode(settings));
+  }
+
+  static Future?> getSession() async {
+    final p = await _prefs();
+    final raw = p.getString(StorageKeys.session);
+    if (raw == null) return null;
+    return Map<String, dynamic>.from(jsonDecode(raw));
+  }
+
+  static Future<void> setSession(Map<String, dynamic>? session) async {
+    final p = await _prefs();
+    if (session == null) {
+      await p.remove(StorageKeys.session);
+    } else {
+      await p.setString(StorageKeys.session, jsonEncode(session));
+    }
+  }
+}
+
+// ==================== ROOT GATE ====================
+class RootGateScreen extends StatefulWidget {
+  const RootGateScreen({super.key});
+
+  @override
+  State<RootGateScreen> createState() => _RootGateScreenState();
+}
+
+class _RootGateScreenState extends State<RootGateScreen> {
   bool _loading = true;
-  String? _error;
+  Map<String, dynamic>? _session;
 
   @override
   void initState() {
     super.initState();
-    _init();
+    _loadSession();
   }
 
-  Future<void> _init() async {
-    final apps = await LocalStore.loadApps();
-    final users = await LocalStore.loadAllUsers();
-    final last = await LocalStore.loadUser();
-    final cfg = await LocalStore.loadConfig();
-    if (!mounted) return;
+  Future<void> _loadSession() async {
+    final s = await AppStore.getSession();
     setState(() {
-      _apps = apps;
-      _users = users;
-      _savedUser = last;
-      _config = cfg;
-      _isLogin = last != null && last.password.isNotEmpty;
-      if (_isLogin && last != null) {
-        _nameCtrl.text = last.fullName;
-        _phoneCtrl.text = last.phoneNumber;
-      } else {
-        _nameCtrl.clear();
-        _phoneCtrl.clear();
-      }
-      _passwordCtrl.clear();
-      _error = null;
+      _session = s;
       _loading = false;
     });
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _phoneCtrl.dispose();
-    _passwordCtrl.dispose();
-    _refCtrl.dispose();
-    super.dispose();
-  }
-
-  bool get _canSubmit =>
-      _nameCtrl.text.trim().isNotEmpty &&
-      digitsOnly(_phoneCtrl.text).length >= 7 &&
-      _passwordCtrl.text.trim().length >= 4;
-
-  Future<void> _submit() async {
-    if (!_canSubmit) return;
-    final name = _nameCtrl.text.trim();
-    final phone = _phoneCtrl.text.trim();
-    final password = _passwordCtrl.text.trim();
-
-    if (isAdminCredentials(name, phone, password)) {
-      final admin = UserAccount(
-        fullName: name,
-        phoneNumber: phone,
-        password: password,
-        isAdmin: true,
-        status: ApprovalStatus.approved,
-      );
-      await LocalStore.saveUser(admin);
-      if (!mounted) return;
-      await _openHome(admin);
-      return;
-    }
-
-    if (_isLogin) {
-      UserAccount? found;
-      for (final u in _users) {
-        if (canonicalPhone(u.phoneNumber) == canonicalPhone(phone) &&
-            u.fullName.trim().toLowerCase() == name.toLowerCase() &&
-            u.password == password) {
-          found = u;
-          break;
-        }
-      }
-
-      if (found == null &&
-          _savedUser != null &&
-          canonicalPhone(_savedUser!.phoneNumber) == canonicalPhone(phone) &&
-          _savedUser!.fullName.trim().toLowerCase() == name.toLowerCase() &&
-          _savedUser!.password == password) {
-        found = _savedUser;
-      }
-
-      if (found == null) {
-        setState(() => _error = 'Invalid name, phone number, or password.');
-        return;
-      }
-
-      await LocalStore.saveUser(found);
-      if (!mounted) return;
-      await _openHome(found);
-      return;
-    }
-
-    final exists = _users.any(
-      (u) => canonicalPhone(u.phoneNumber) == canonicalPhone(phone),
-    );
-    if (exists) {
-      setState(() =>
-          _error = 'Account with this phone already exists. Tap Login.');
-      return;
-    }
-
-    final existingApp = _apps
-        .where((a) => canonicalPhone(a.accountPhone) == canonicalPhone(phone))
-        .toList();
-
-    final parsedRef = extractReferralCode(_refCtrl.text);
-    final ownCode = referralCodeForPhone(phone);
-    final validRef =
-        (parsedRef != null && parsedRef != ownCode) ? parsedRef : null;
-
-    final newUser = UserAccount(
-      fullName: name,
-      phoneNumber: phone,
-      password: password,
-      isAdmin: false,
-      status: existingApp.isNotEmpty
-          ? existingApp.first.status
-          : ApprovalStatus.unverifiedPending,
-      referredByCode: validRef,
-    );
-
-    await LocalStore.saveUser(newUser);
-    if (!mounted) return;
-    await _openHome(newUser);
-  }
-
-  Future<void> _openHome(UserAccount user) async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => HomeScreen(
-          user: user,
-          applications: _apps,
-          config: _config,
-          onUserChanged: (u) async => LocalStore.saveUser(u),
-          onConfigChanged: (c) async {
-            setState(() => _config = c);
-            await LocalStore.saveConfig(c);
-          },
-          onAppSubmitted: (rec) async {
-            setState(() {
-              _apps.insert(0, rec);
-              if (!user.isAdmin) {
-                user.status = ApprovalStatus.submittedPendingReview;
-              }
-            });
-            await LocalStore.saveApps(_apps);
-            await LocalStore.creditReferralOnSubmission(
-              applicantPhone: rec.accountPhone,
-              refCode: rec.referredByCode ?? user.referredByCode,
-            );
-            final updatedMe = await LocalStore.loadUser();
-            if (updatedMe != null && mounted) {
-              setState(() {
-                user.successfulReferrals = updatedMe.successfulReferrals;
-                user.referralEarningsUsd = updatedMe.referralEarningsUsd;
-                user.referralRewardClaimed = updatedMe.referralRewardClaimed;
-              });
-            }
-            await LocalStore.saveUser(user);
-          },
-        ),
-      ),
-    );
-    await _init();
   }
 
   @override
   Widget build(BuildContext context) {
     if (_loading) {
       return const Scaffold(
-        body: Center(child: CircularProgressIndicator(color: kNavy)),
+        body: Center(child: CircularProgressIndicator()),
       );
     }
-
-    return Scaffold(
-      appBar: const TopBar(title: 'PAYVEX LOAN', showBack: false),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: kBorderGray),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: kBgLight,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: kBorderGray),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() {
-                          _isLogin = false;
-                          _error = null;
-                          _nameCtrl.clear();
-                          _phoneCtrl.clear();
-                          _passwordCtrl.clear();
-                        }),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          decoration: BoxDecoration(
-                            color: !_isLogin ? kNavy : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            'Create Account',
-                            style: TextStyle(
-                              color: !_isLogin ? Colors.white : kNavy,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() {
-                          _isLogin = true;
-                          _error = null;
-                          if (_savedUser != null) {
-                            _nameCtrl.text = _savedUser!.fullName;
-                            _phoneCtrl.text = _savedUser!.phoneNumber;
-                          }
-                          _passwordCtrl.clear();
-                        }),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          decoration: BoxDecoration(
-                            color: _isLogin ? kNavy : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            'Login',
-                            style: TextStyle(
-                              color: _isLogin ? Colors.white : kNavy,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                _isLogin ? 'Login' : 'Create Account',
-                style: const TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.bold, color: kNavy),
-              ),
-              const SizedBox(height: 14),
-              const Text('Name',
-                  style: TextStyle(fontWeight: FontWeight.w600, color: kNavy)),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _nameCtrl,
-                onChanged: (_) => setState(() => _error = null),
-                decoration: inputStyle('Enter your name'),
-              ),
-              const SizedBox(height: 12),
-              const Text('Phone Number',
-                  style: TextStyle(fontWeight: FontWeight.w600, color: kNavy)),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _phoneCtrl,
-                keyboardType: TextInputType.phone,
-                onChanged: (_) => setState(() => _error = null),
-                decoration: inputStyle('e.g. 0794363801'),
-              ),
-              const SizedBox(height: 12),
-              const Text('Password',
-                  style: TextStyle(fontWeight: FontWeight.w600, color: kNavy)),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _passwordCtrl,
-                obscureText: true,
-                onChanged: (_) => setState(() => _error = null),
-                decoration: inputStyle('Enter password'),
-              ),
-              if (!_isLogin) ...[
-                const SizedBox(height: 12),
-                const Text('Referral Link or Code (Optional)',
-                    style:
-                        TextStyle(fontWeight: FontWeight.w600, color: kNavy)),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _refCtrl,
-                  onChanged: (_) => setState(() => _error = null),
-                  decoration: inputStyle('Paste referral link or code'),
-                ),
-              ],
-              if (_error != null) ...[
-                const SizedBox(height: 10),
-                Text(
-                  _error!,
-                  style: const TextStyle(
-                      color: Colors.red, fontWeight: FontWeight.w600),
-                ),
-              ],
-              const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: ElevatedButton(
-                  onPressed: _canSubmit ? _submit : null,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: kGreen,
-                    disabledBackgroundColor: Colors.grey.shade300,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
-                  ),
-                  child: Text(
-                    _isLogin ? 'Login' : 'Create Account',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 15),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    if (_session == null) {
+      return AuthScreen(onAuthSuccess: _loadSession);
+    }
+    if (_session!['role'] == 'admin') {
+      return AdminDashboardScreen(onLogout: () async {
+        await AppStore.setSession(null);
+        _loadSession();
+      });
+    }
+    return UserDashboardScreen(
+      userPhone: _session!['phone'],
+      onLogout: () async {
+        await AppStore.setSession(null);
+        _loadSession();
+      },
     );
   }
 }
 
-class HomeScreen extends StatefulWidget {
-  final UserAccount user;
-  final List<LoanApplicationRecord> applications;
-  final AppConfig config;
-  final Future<void> Function(UserAccount) onUserChanged;
-  final Future<void> Function(AppConfig) onConfigChanged;
-  final Future<void> Function(LoanApplicationRecord) onAppSubmitted;
-
-  const HomeScreen({
-    super.key,
-    required this.user,
-    required this.applications,
-    required this.config,
-    required this.onUserChanged,
-    required this.onConfigChanged,
-    required this.onAppSubmitted,
-  });
+// ==================== 1. AUTH SCREEN ====================
+class AuthScreen extends StatefulWidget {
+  final VoidCallback onAuthSuccess;
+  const AuthScreen({super.key, required this.onAuthSuccess});
 
   @override
-  State<HomeScreen> createState() => _HomeScreenState();
+  State<AuthScreen> createState() => _AuthScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
-  int _tab = 0;
-  bool _showReferCard = false;
-  String? _generatedLink;
+class _AuthScreenState extends State<AuthScreen>
+    with SingleTickerProviderStateMixin {
+  late TabController _tabController;
 
-  ApprovalStatus get _currentStatus {
-    final apps = widget.applications
-        .where((a) =>
-            canonicalPhone(a.accountPhone) ==
-            canonicalPhone(widget.user.phoneNumber))
-        .toList();
-    if (apps.isNotEmpty) return apps.first.status;
-    return widget.user.status;
+  // Login
+  final _loginPhone = TextEditingController();
+  final _loginPass = TextEditingController();
+  String? _loginError;
+
+  // Register
+  final _regName = TextEditingController();
+  final _regPhone = TextEditingController();
+  final _regPass = TextEditingController();
+  final _regRef = TextEditingController();
+  String? _regError;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 2, vsync: this);
   }
 
-  Future<void> _pickAvatar() async {
-    final picked = await pickImageSafe();
-    final path = picked?['path'];
-    if (path != null && path.isNotEmpty) {
-      setState(() => widget.user.profileImagePath = path);
-      await widget.onUserChanged(widget.user);
+  Future<void> _handleLogin() async {
+    setState(() => _loginError = null);
+    final rawPhone = _loginPhone.text.trim();
+    final phone = AdminConfig.normalize(rawPhone);
+    final pass = _loginPass.text.trim();
+
+    if (phone.isEmpty || pass.isEmpty) {
+      setState(() => _loginError = 'Ingiza nambari ya simu na nenosiri/PIN.');
+      return;
     }
+
+    // Strict Single Admin Login
+    if (AdminConfig.isAdminPhone(rawPhone)) {
+      if (pass == AdminConfig.pin) {
+        await AppStore.setSession({'role': 'admin', 'phone': phone});
+        widget.onAuthSuccess();
+      } else {
+        setState(() => _loginError = 'PIN ya msimamizi si sahihi.');
+      }
+      return;
+    }
+
+    final users = await AppStore.getUsers();
+    final matched = users.cast?>().firstWhere(
+          (u) =>
+              AdminConfig.normalize(u!['phone'] ?? '') == phone &&
+              u['password'] == pass,
+          orElse: () => null,
+        );
+
+    if (matched == null) {
+      setState(() => _loginError = 'Nambari ya simu au nenosiri si sahihi.');
+      return;
+    }
+
+    await AppStore.setSession({'role': 'user', 'phone': matched['phone']});
+    widget.onAuthSuccess();
   }
 
-  Widget _avatar({double radius = 24}) {
-    final p = widget.user.profileImagePath;
-    final hasImg = p != null && p.isNotEmpty && File(p).existsSync();
-    return GestureDetector(
-      onTap: _pickAvatar,
-      child: CircleAvatar(
-        radius: radius,
-        backgroundColor: Colors.white.withOpacity(0.18),
-        backgroundImage: hasImg ? FileImage(File(p)) : null,
-        child: !hasImg
-            ? Icon(Icons.add_a_photo, color: Colors.white, size: radius * 0.85)
-            : null,
-      ),
-    );
-  }
+  Future<void> _handleRegister() async {
+    setState(() => _regError = null);
+    final name = _regName.text.trim();
+    final phone = AdminConfig.normalize(_regPhone.text);
+    final pass = _regPass.text.trim();
+    String refInput = _regRef.text.trim();
 
-  String get _referralLink =>
-      _generatedLink ??
-      buildReferralLink(widget.config.referralBaseLink, widget.user.phoneNumber);
+    if (name.isEmpty || phone.isEmpty || pass.length < 4) {
+      setState(() => _regError =
+          'Jaza jina kamili, simu, na nenosiri (angalau herufi 4).');
+      return;
+    }
 
-  void _openLegalSheet(String title, String body) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: const TextStyle(
-                  fontSize: 18, fontWeight: FontWeight.bold, color: kNavy),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              body,
-              style: const TextStyle(
-                  fontSize: 14, color: Colors.black87, height: 1.5),
-            ),
-            const SizedBox(height: 18),
-            SizedBox(
-              width: double.infinity,
-              height: 44,
-              child: ElevatedButton(
-                onPressed: () => Navigator.pop(ctx),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kNavy,
-                  foregroundColor: Colors.white,
-                ),
-                child: const Text('Close'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+    if (AdminConfig.isAdminPhone(phone)) {
+      setState(() => _regError = 'Nambari hii imehifadhiwa.');
+      return;
+    }
+
+    final users = await AppStore.getUsers();
+    final exists =
+        users.any((u) => AdminConfig.normalize(u['phone'] ?? '') == phone);
+    if (exists) {
+      setState(() => _regError = 'Akaunti yenye nambari hii tayari ipo.');
+      return;
+    }
+
+    if (refInput.contains('ref=')) {
+      refInput = refInput.split('ref=').last.split('&').first;
+    }
+
+    final last4 =
+        phone.length >= 4 ? phone.substring(phone.length - 4) : phone;
+    final myRefCode =
+        'PVX$last4${DateTime.now().millisecondsSinceEpoch % 1000}';
+
+    final newUser = {
+      'fullName': name,
+      'phone': phone,
+      'password': pass,
+      'referredBy': refInput.isEmpty ? null : refInput,
+      'myReferralCode': myRefCode,
+      'profilePicPath': '',
+    };
+
+    users.add(newUser);
+    await AppStore.saveUsers(users);
+    await AppStore.setSession({'role': 'user', 'phone': phone});
+    widget.onAuthSuccess();
   }
 
   @override
   Widget build(BuildContext context) {
-    final status = _currentStatus;
-    final myApps = widget.applications
-        .where((a) =>
-            canonicalPhone(a.accountPhone) ==
-            canonicalPhone(widget.user.phoneNumber))
-        .toList();
-
     return Scaffold(
-      appBar: const TopBar(title: 'PAYVEX LOAN', showBack: true),
-      body: _tab == 0
-          ? SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [kNavy, kNavyLight],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            _avatar(radius: 26),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    widget.user.fullName,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  const Text(
-                                    'Tap photo to upload from gallery',
-                                    style: TextStyle(
-                                        color: Colors.white70, fontSize: 12),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withOpacity(0.14),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Text(
-                                statusLabel(status),
-                                style: TextStyle(
-                                  color: statusBadgeColor(status),
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        const Text(
-                          'Maximum Loan Limit',
-                          style: TextStyle(color: Colors.white70, fontSize: 13),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '\$${widget.user.availableLimitUsd.toStringAsFixed(2)}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 32,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Referral Amount: +\$${widget.user.referralEarningsUsd.toStringAsFixed(2)} (${widget.user.successfulReferrals} referral(s) • \$${kReferralBonusUsd.toStringAsFixed(2)} each)',
-                          style: const TextStyle(
-                            color: kGreen,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+      backgroundColor: const Color(0xFFF3F6F9),
+      appBar: AppBar(
+        title: const Text('Payvex Loan',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        backgroundColor: const Color(0xFF0F766E),
+        foregroundColor: Colors.white,
+      ),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Card(
+              elevation: 3,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18)),
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TabBar(
+                      controller: _tabController,
+                      labelColor: const Color(0xFF0F766E),
+                      indicatorColor: const Color(0xFF0F766E),
+                      tabs: const [
+                        Tab(text: 'Ingia (Sign In)'),
+                        Tab(text: 'Jisajili (Register)'),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    'Quick Services',
-                    style: TextStyle(
-                        fontSize: 17, fontWeight: FontWeight.bold, color: kNavy),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => LoanFormScreen(
-                              user: widget.user,
-                              config: widget.config,
-                              onSubmit: (rec) async {
-                                await widget.onAppSubmitted(rec);
-                                if (mounted) setState(() {});
-                              },
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.add, color: Colors.white),
-                      label: const Text(
-                        'Apply Loan',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
-                        ),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: kNavy,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        setState(() {
-                          _showReferCard = !_showReferCard;
-                          _generatedLink ??= buildReferralLink(
-                            widget.config.referralBaseLink,
-                            widget.user.phoneNumber,
-                          );
-                        });
-                      },
-                      icon: const Icon(Icons.card_giftcard, color: Colors.white),
-                      label: const Text(
-                        'Refer a Friend',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                        ),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: kGreen,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                  ),
-                  if (_showReferCard) ...[
-                    const SizedBox(height: 12),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: kBorderGray),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      height: 360,
+                      child: TabBarView(
+                        controller: _tabController,
                         children: [
-                          Text(
-                            'Refer and earn \$${kReferralBonusUsd.toStringAsFixed(2)} per successful person',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: kNavy,
-                              fontSize: 14,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: kBgLight,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: kBorderGray),
-                            ),
-                            child: SelectableText(
-                              _referralLink,
-                              style:
-                                  const TextStyle(color: kNavy, fontSize: 13),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          SizedBox(
-                            width: double.infinity,
-                            height: 42,
-                            child: ElevatedButton.icon(
-                              onPressed: () async {
-                                await Clipboard.setData(
-                                  ClipboardData(text: _referralLink),
-                                );
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                      content: Text('Referral link copied.')),
-                                );
-                              },
-                              icon: const Icon(Icons.copy, size: 18),
-                              label: const Text('Copy Link'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: kNavy,
-                                foregroundColor: Colors.white,
+                          // LOGIN TAB
+                          Column(
+                            children: [
+                              TextField(
+                                controller: _loginPhone,
+                                keyboardType: TextInputType.phone,
+                                decoration: const InputDecoration(
+                                  labelText: 'Nambari ya Simu',
+                                  prefixIcon: Icon(Icons.phone),
+                                ),
                               ),
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _loginPass,
+                                obscureText: true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Nenosiri / PIN',
+                                  prefixIcon: Icon(Icons.lock),
+                                ),
+                              ),
+                              if (_loginError != null) ...[
+                                const SizedBox(height: 8),
+                                Text(_loginError!,
+                                    style: const TextStyle(
+                                        color: Colors.red, fontSize: 12)),
+                              ],
+                              const SizedBox(height: 18),
+                              SizedBox(
+                                width: double.infinity,
+                                height: 48,
+                                child: ElevatedButton(
+                                  onPressed: _handleLogin,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0F766E),
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12)),
+                                  ),
+                                  child: const Text('Ingia',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.bold)),
+                                ),
+                              ),
+                            ],
+                          ),
+
+                          // REGISTER TAB
+                          SingleChildScrollView(
+                            child: Column(
+                              children: [
+                                TextField(
+                                  controller: _regName,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Jina Kamili',
+                                    prefixIcon: Icon(Icons.person),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: _regPhone,
+                                  keyboardType: TextInputType.phone,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Nambari ya Simu',
+                                    prefixIcon: Icon(Icons.phone),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: _regPass,
+                                  obscureText: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Nenosiri (Password)',
+                                    prefixIcon: Icon(Icons.lock_outline),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: _regRef,
+                                  decoration: const InputDecoration(
+                                    labelText:
+                                        'Kiungo au Msimbo wa Rufaa (Hiari)',
+                                    prefixIcon: Icon(Icons.card_giftcard),
+                                  ),
+                                ),
+                                if (_regError != null) ...[
+                                  const SizedBox(height: 8),
+                                  Text(_regError!,
+                                      style: const TextStyle(
+                                          color: Colors.red, fontSize: 12)),
+                                ],
+                                const SizedBox(height: 14),
+                                SizedBox(
+                                  width: double.infinity,
+                                  height: 48,
+                                  child: ElevatedButton(
+                                    onPressed: _handleRegister,
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: const Color(0xFF059669),
+                                      foregroundColor: Colors.white,
+                                      shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(12)),
+                                    ),
+                                    child: const Text('Fungua Akaunti',
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.bold)),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
                     ),
                   ],
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      TextButton(
-                        onPressed: () => _openLegalSheet(
-                          'Privacy Policy',
-                          'Payvex Loan protects your personal information, contact details, ID verification records, and loan application data. Information is used strictly for loan review, account verification, and fraud prevention.',
-                        ),
-                        child: const Text(
-                          'Privacy Policy',
-                          style: TextStyle(
-                              color: kNavy, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      const Text('•', style: TextStyle(color: Colors.grey)),
-                      TextButton(
-                        onPressed: () => _openLegalSheet(
-                          'Terms and Conditions',
-                          'By applying for a loan on Payvex Loan, you confirm that all submitted details are accurate. Submitted applications remain Waiting for approval until reviewed by an administrator. Referral rewards of \$0.89 are credited per successful referred applicant.',
-                        ),
-                        child: const Text(
-                          'Terms and Conditions',
-                          style: TextStyle(
-                              color: kNavy, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            )
-          : _tab == 1
-              ? myApps.isEmpty
-                  ? const Center(
-                      child: Text('No loan applications submitted yet.'))
-                  : ListView.builder(
-                      padding: const EdgeInsets.all(16),
-                      itemCount: myApps.length,
-                      itemBuilder: (_, i) {
-                        final item = myApps[i];
-                        return Card(
-                          color: Colors.white,
-                          margin: const EdgeInsets.only(bottom: 12),
-                          child: ListTile(
-                            title: Text(
-                              '${item.applicationId} • \$${item.loanAmountUsd.toStringAsFixed(2)}',
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            subtitle: Text(
-                                '${item.bankName} • ${item.durationDays} days • Feedback: ${statusLabel(item.status)}'),
-                            trailing: Text(
-                              statusLabel(item.status),
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: item.status == ApprovalStatus.approved
-                                    ? kGreen
-                                    : item.status == ApprovalStatus.rejected
-                                        ? Colors.red
-                                        : Colors.amber.shade800,
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    )
-              : Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    children: [
-                      Card(
-                        color: Colors.white,
-                        child: ListTile(
-                          leading: _avatar(radius: 22),
-                          title: Text(widget.user.fullName,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.bold)),
-                          subtitle: Text(widget.user.phoneNumber),
-                          trailing: Text(
-                            statusLabel(status),
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: status == ApprovalStatus.approved
-                                  ? kGreen
-                                  : status == ApprovalStatus.rejected
-                                      ? Colors.red
-                                      : Colors.amber.shade800,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (widget.user.isAdmin) ...[
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          height: 48,
-                          child: ElevatedButton.icon(
-                            onPressed: () async {
-                              await Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => AdminScreen(
-                                    applications: widget.applications,
-                                    config: widget.config,
-                                    onConfigChanged: widget.onConfigChanged,
-                                    onDecisionChanged: () async {
-                                      if (mounted) setState(() {});
-                                      await LocalStore.saveApps(
-                                          widget.applications);
-                                    },
-                                  ),
-                                ),
-                              );
-                              if (mounted) setState(() {});
-                            },
-                            icon: const Icon(Icons.admin_panel_settings,
-                                color: Colors.white),
-                            label: const Text(
-                              'Admin Dashboard',
-                              style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: kNavy,
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10)),
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 46,
-                        child: OutlinedButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text('Log Out',
-                              style: TextStyle(color: Colors.red)),
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _tab,
-        selectedItemColor: kNavy,
-        onTap: (i) => setState(() => _tab = i),
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
-          BottomNavigationBarItem(icon: Icon(Icons.description), label: 'Loans'),
-          BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Profile'),
-        ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
 }
 
-class LoanFormScreen extends StatefulWidget {
-  final UserAccount user;
-  final AppConfig config;
-  final Future<void> Function(LoanApplicationRecord) onSubmit;
-
-  const LoanFormScreen({
+// ==================== 2. USER HOME DASHBOARD ====================
+class UserDashboardScreen extends StatefulWidget {
+  final String userPhone;
+  final VoidCallback onLogout;
+  const UserDashboardScreen({
     super.key,
-    required this.user,
-    required this.config,
-    required this.onSubmit,
+    required this.userPhone,
+    required this.onLogout,
   });
 
   @override
-  State<LoanFormScreen> createState() => _LoanFormScreenState();
+  State<UserDashboardScreen> createState() => _UserDashboardScreenState();
 }
 
-class _LoanFormScreenState extends State<LoanFormScreen> {
-  int _step = 0;
-  bool _submitting = false;
-  String? _error;
-
-  double get _maxLimit => widget.user.availableLimitUsd;
-
-  late final TextEditingController _nameCtrl =
-      TextEditingController(text: widget.user.fullName);
-  late final TextEditingController _phoneCtrl =
-      TextEditingController(text: widget.user.phoneNumber);
-  final TextEditingController _dobCtrl = TextEditingController();
-  final TextEditingController _emailCtrl = TextEditingController();
-  final TextEditingController _countryCtrl = TextEditingController();
-  final TextEditingController _cityCtrl = TextEditingController();
-  final TextEditingController _postalCtrl = TextEditingController();
-  String? _gender;
-
-  String? _employment;
-  final TextEditingController _employerCtrl = TextEditingController();
-  final TextEditingController _incomeCtrl = TextEditingController();
-  final TextEditingController _emergNameCtrl = TextEditingController();
-  final TextEditingController _emergPhoneCtrl = TextEditingController();
-  final TextEditingController _relCtrl = TextEditingController();
-
-  late double _amount = _maxLimit >= 100 ? 100 : _maxLimit;
-  int _days = 30;
-  final TextEditingController _purposeCtrl = TextEditingController();
-  final TextEditingController _bankCountryCtrl = TextEditingController();
-  final TextEditingController _bankNameCtrl = TextEditingController();
-  final TextEditingController _holderCtrl = TextEditingController();
-  final TextEditingController _accNumCtrl = TextEditingController();
-  final TextEditingController _swiftCtrl = TextEditingController();
-
-  String? _idType;
-  String? _frontId;
-  String? _backId;
-  String? _selfie;
-
-  bool _agreed = false;
-  final TextEditingController _pinCtrl = TextEditingController();
-  final Map<String, TextEditingController> _extraCtrls = {};
+class _UserDashboardScreenState extends State<UserDashboardScreen> {
+  Map<String, dynamic>? _user;
+  Map<String, dynamic>? _app;
+  Map<String, dynamic>? _settings;
+  int _creditLimit = 500;
+  int _approvedReferralsCount = 0;
 
   @override
   void initState() {
     super.initState();
-    for (final item in widget.config.customDetails) {
-      if (item.enabled) {
-        _extraCtrls[item.id] = TextEditingController(text: item.value);
-      }
-    }
+    _refreshData();
   }
 
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _phoneCtrl.dispose();
-    _dobCtrl.dispose();
-    _emailCtrl.dispose();
-    _countryCtrl.dispose();
-    _cityCtrl.dispose();
-    _postalCtrl.dispose();
-    _employerCtrl.dispose();
-    _incomeCtrl.dispose();
-    _emergNameCtrl.dispose();
-    _emergPhoneCtrl.dispose();
-    _relCtrl.dispose();
-    _purposeCtrl.dispose();
-    _bankCountryCtrl.dispose();
-    _bankNameCtrl.dispose();
-    _holderCtrl.dispose();
-    _accNumCtrl.dispose();
-    _swiftCtrl.dispose();
-    _pinCtrl.dispose();
-    for (final c in _extraCtrls.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
+  Future<void> _refreshData() async {
+    final users = await AppStore.getUsers();
+    final apps = await AppStore.getApps();
+    final settings = await AppStore.getSettings();
 
-  bool get _dobValid {
-    final raw = digitsOnly(_dobCtrl.text);
-    if (raw.length != 8) return false;
-    final y = int.tryParse(raw.substring(0, 4)) ?? 0;
-    final m = int.tryParse(raw.substring(4, 6)) ?? 0;
-    final d = int.tryParse(raw.substring(6, 8)) ?? 0;
-    return y >= 1900 &&
-        y <= DateTime.now().year &&
-        m >= 1 &&
-        m <= 12 &&
-        d >= 1 &&
-        d <= 31;
-  }
+    final user = users.firstWhere((u) => u['phone'] == widget.userPhone);
+    final myCode = user['myReferralCode'] ?? '';
 
-  String get _formattedDob {
-    final raw = digitsOnly(_dobCtrl.text);
-    if (raw.length == 8) {
-      return '${raw.substring(0, 4)}-${raw.substring(4, 6)}-${raw.substring(6, 8)}';
-    }
-    return _dobCtrl.text.trim();
-  }
+    final invited = users.where((u) => u['referredBy'] == myCode).toList();
+    final approvedRefs = invited.where((inv) {
+      final invApp = apps.cast?>().firstWhere(
+            (a) => a!['userPhone'] == inv['phone'],
+            orElse: () => null,
+          );
+      return invApp != null && invApp['status'] == 'Approved';
+    }).length;
 
-  String? _validateStep() {
-    if (_step == 0) {
-      if (_nameCtrl.text.trim().isEmpty) return 'Enter full name.';
-      if (!_dobValid) return 'Enter Date of Birth as YYYY-MM-DD.';
-      if (_gender == null) return 'Select gender.';
-      if (digitsOnly(_phoneCtrl.text).length < 7) return 'Enter phone number.';
-      if (!_emailCtrl.text.contains('@')) return 'Enter valid email.';
-      if (_countryCtrl.text.trim().length < 2) return 'Enter country.';
-      if (_cityCtrl.text.trim().isEmpty) return 'Enter city.';
-      if (_postalCtrl.text.trim().isEmpty) return 'Enter postal code.';
-      return null;
-    }
-    if (_step == 1) {
-      if (_employment == null) return 'Select employment status.';
-      if (_employerCtrl.text.trim().isEmpty) return 'Enter employer/business.';
-      if ((double.tryParse(_incomeCtrl.text.trim()) ?? 0) <= 0) {
-        return 'Enter monthly income.';
-      }
-      if (_emergNameCtrl.text.trim().isEmpty) {
-        return 'Enter emergency contact name.';
-      }
-      if (digitsOnly(_emergPhoneCtrl.text).length < 7) {
-        return 'Enter emergency contact phone.';
-      }
-      if (_relCtrl.text.trim().isEmpty) return 'Enter relationship.';
-      return null;
-    }
-    if (_step == 2) {
-      if (_amount <= 0 || _amount > _maxLimit) return 'Invalid loan amount.';
-      if (_purposeCtrl.text.trim().isEmpty) return 'Enter loan purpose.';
-      if (_bankCountryCtrl.text.trim().isEmpty) return 'Enter bank country.';
-      if (_bankNameCtrl.text.trim().isEmpty) return 'Enter bank name.';
-      if (_holderCtrl.text.trim().isEmpty) return 'Enter account holder name.';
-      if (_accNumCtrl.text.trim().isEmpty) {
-        return 'Enter account number / IBAN.';
-      }
-      if (_swiftCtrl.text.trim().isEmpty) return 'Enter SWIFT/BIC/Routing.';
-      return null;
-    }
-    if (_step == 3) {
-      if (_idType == null) return 'Select ID type.';
-      if (_frontId == null || _backId == null || _selfie == null) {
-        return 'Upload Front ID, Back ID, and Selfie.';
-      }
-      return null;
-    }
-    if (!_agreed) return 'Accept the agreement.';
-    if (_pinCtrl.text.length != 4) return 'Enter a 4-digit PIN.';
-    return null;
-  }
+    final userApp = apps.cast?>().firstWhere(
+          (a) => a!['userPhone'] == widget.userPhone,
+          orElse: () => null,
+        );
 
-  void _next() {
-    final err = _validateStep();
-    if (err != null) {
-      setState(() => _error = err);
-      return;
-    }
     setState(() {
-      _error = null;
-      if (_step < 4) _step++;
+      _user = user;
+      _app = userApp;
+      _settings = settings;
+      _approvedReferralsCount = approvedRefs;
+      _creditLimit = 500 + (approvedRefs * 100);
     });
   }
 
-  Future<void> _pickDoc(ValueChanged<String> done) async {
-    final picked = await pickImageSafe();
-    final name = picked?['name'];
-    if (name != null && name.isNotEmpty) {
-      setState(() {
-        _error = null;
-        done(name);
-      });
+  Future<void> _changeProfilePic() async {
+    final picker = ImagePicker();
+    final picked =
+        await picker.pickImage(source: ImageSource.gallery, imageQuality: 70);
+    if (picked == null) return;
+
+    final users = await AppStore.getUsers();
+    final idx = users.indexWhere((u) => u['phone'] == widget.userPhone);
+    if (idx != -1) {
+      users[idx]['profilePicPath'] = picked.path;
+      await AppStore.saveUsers(users);
+      _refreshData();
     }
   }
 
-  Future<void> _submit() async {
-    final err = _validateStep();
-    if (err != null) {
-      setState(() => _error = err);
-      return;
-    }
-    if (_submitting) {
-      return;
-    }
-    setState(() {
-      _submitting = true;
-      _error = null;
-    });
-
-    final extra = <String, String>{};
-    for (final item in widget.config.customDetails) {
-      if (item.enabled) {
-        final v = _extraCtrls[item.id]?.text.trim() ?? '';
-        extra[item.title] = v.isNotEmpty ? v : item.value;
-      }
-    }
-
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final rec = LoanApplicationRecord(
-      applicationId: 'PVX-$now',
-      submittedAtMs: now,
-      accountName: widget.user.fullName,
-      accountPhone: widget.user.phoneNumber,
-      fullName: _nameCtrl.text.trim(),
-      dateOfBirth: _formattedDob,
-      gender: _gender ?? 'N/A',
-      phoneNumber: _phoneCtrl.text.trim(),
-      email: _emailCtrl.text.trim(),
-      country: _countryCtrl.text.trim(),
-      city: _cityCtrl.text.trim(),
-      postalCode: _postalCtrl.text.trim(),
-      employmentStatus: _employment ?? 'N/A',
-      employerOrBusiness: _employerCtrl.text.trim(),
-      monthlyIncome: _incomeCtrl.text.trim(),
-      emergencyContactName: _emergNameCtrl.text.trim(),
-      emergencyContactPhone: _emergPhoneCtrl.text.trim(),
-      relationship: _relCtrl.text.trim(),
-      loanAmountUsd: _amount,
-      durationDays: _days,
-      loanPurpose: _purposeCtrl.text.trim(),
-      bankCountry: _bankCountryCtrl.text.trim(),
-      bankName: _bankNameCtrl.text.trim(),
-      accountHolderName: _holderCtrl.text.trim(),
-      accountNumberOrIban: _accNumCtrl.text.trim(),
-      swiftOrRouting: _swiftCtrl.text.trim(),
-      idType: _idType ?? 'N/A',
-      frontIdFileName: _frontId ?? 'N/A',
-      backIdFileName: _backId ?? 'N/A',
-      selfieFileName: _selfie ?? 'N/A',
-      agreementAccepted: _agreed,
-      pinCode: _pinCtrl.text.trim(),
-      referredByCode: widget.user.referredByCode,
-      extraDetails: extra,
-      status: ApprovalStatus.submittedPendingReview,
-    );
-
-    await widget.onSubmit(rec);
-    if (!mounted) {
-      return;
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Submitted: Waiting for approval')),
-    );
-    Navigator.pop(context);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: TopBar(
-        title: 'Step ${_step + 1} of 5',
-        showBack: true,
-        onBack: () {
-          if (_step > 0) {
-            setState(() {
-              _error = null;
-              _step--;
-            });
-          } else {
-            Navigator.pop(context);
-          }
-        },
-      ),
-      body: Column(
-        children: [
-          LinearProgressIndicator(
-            value: (_step + 1) / 5,
-            color: kGreen,
-            backgroundColor: Colors.grey.shade200,
-          ),
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: _stepBody(),
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.all(16),
-            color: Colors.white,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_error != null) ...[
-                  Text(_error!,
-                      style: const TextStyle(
-                          color: Colors.red, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 8),
-                ],
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: ElevatedButton(
-                    onPressed: _step < 4 ? _next : (_submitting ? null : _submit),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: kGreen,
-                      foregroundColor: Colors.white,
-                    ),
-                    child: Text(
-                      _step < 4 ? 'Next Step ${_step + 1}' : 'Submit Application',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+  void _showLegalDialog(String title, String content) {
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+        content: SingleChildScrollView(child: Text(content)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context), child: const Text('Funga')),
         ],
       ),
     );
   }
 
-  Widget _stepBody() {
-    switch (_step) {
-      case 0:
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Personal & Contact Details',
-                style: TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.bold, color: kNavy)),
-            const SizedBox(height: 12),
-            const Text('Full Name'),
-            TextField(controller: _nameCtrl, decoration: inputStyle('Full name')),
-            const SizedBox(height: 10),
-            const Text('Date of Birth (YYYY-MM-DD)'),
-            TextField(
-              controller: _dobCtrl,
-              keyboardType: TextInputType.number,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                HyphenatedDateFormatter(),
-              ],
-              onChanged: (_) => setState(() => _error = null),
-              decoration: inputStyle('YYYY-MM-DD (e.g. 1998-05-20)'),
-            ),
-            const SizedBox(height: 10),
-            const Text('Gender'),
-            DropdownButtonFormField<String>(
-              value: _gender,
-              decoration: inputStyle('Select gender'),
-              items: const [
-                DropdownMenuItem(value: 'Male', child: Text('Male')),
-                DropdownMenuItem(value: 'Female', child: Text('Female')),
-              ],
-              onChanged: (v) => setState(() => _gender = v),
-            ),
-            const SizedBox(height: 10),
-            const Text('Phone Number'),
-            TextField(
-              controller: _phoneCtrl,
-              keyboardType: TextInputType.phone,
-              decoration: inputStyle('Phone number'),
-            ),
-            const SizedBox(height: 10),
-            const Text('Email Address'),
-            TextField(
-              controller: _emailCtrl,
-              keyboardType: TextInputType.emailAddress,
-              decoration: inputStyle('name@example.com'),
-            ),
-            const SizedBox(height: 10),
-            const Text('Country'),
-            TextField(controller: _countryCtrl, decoration: inputStyle('Country')),
-            const SizedBox(height: 10),
-            const Text('City'),
-            TextField(controller: _cityCtrl, decoration: inputStyle('City')),
-            const SizedBox(height: 10),
-            const Text('Postal Code'),
-            TextField(
-                controller: _postalCtrl, decoration: inputStyle('Postal code')),
-          ],
-        );
-      case 1:
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Employment & Emergency Contact',
-                style: TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.bold, color: kNavy)),
-            const SizedBox(height: 12),
-            const Text('Employment Status'),
-            DropdownButtonFormField<String>(
-              value: _employment,
-              decoration: inputStyle('Select status'),
-              items: const [
-                DropdownMenuItem(value: 'Employed', child: Text('Employed')),
-                DropdownMenuItem(
-                    value: 'Self-Employed', child: Text('Self-Employed')),
-              ],
-              onChanged: (v) => setState(() => _employment = v),
-            ),
-            const SizedBox(height: 10),
-            const Text('Employer / Business'),
-            TextField(
-                controller: _employerCtrl, decoration: inputStyle('Employer')),
-            const SizedBox(height: 10),
-            const Text('Monthly Income (USD)'),
-            TextField(
-              controller: _incomeCtrl,
-              keyboardType: TextInputType.number,
-              decoration: inputStyle('e.g. 1200'),
-            ),
-            const SizedBox(height: 10),
-            const Text('Emergency Contact Name'),
-            TextField(
-                controller: _emergNameCtrl, decoration: inputStyle('Name')),
-            const SizedBox(height: 10),
-            const Text('Emergency Contact Phone'),
-            TextField(
-              controller: _emergPhoneCtrl,
-              keyboardType: TextInputType.phone,
-              decoration: inputStyle('Phone'),
-            ),
-            const SizedBox(height: 10),
-            const Text('Relationship'),
-            TextField(
-                controller: _relCtrl, decoration: inputStyle('Relationship')),
-          ],
-        );
-      case 2:
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Loan & Bank Account',
-                style: TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.bold, color: kNavy)),
-            const SizedBox(height: 12),
-            Text('Amount: \$${_amount.toStringAsFixed(2)}'),
-            Slider(
-              value: _amount.clamp(50, _maxLimit),
-              min: 50,
-              max: _maxLimit > 50 ? _maxLimit : 500,
-              activeColor: kGreen,
-              onChanged: (v) => setState(() => _amount = v),
-            ),
-            const Text('Duration'),
-            DropdownButtonFormField<int>(
-              value: _days,
-              decoration: inputStyle('Duration'),
-              items: const [
-                DropdownMenuItem(value: 14, child: Text('14 days')),
-                DropdownMenuItem(value: 30, child: Text('30 days')),
-                DropdownMenuItem(value: 60, child: Text('60 days')),
-              ],
-              onChanged: (v) => setState(() => _days = v ?? 30),
-            ),
-            const SizedBox(height: 10),
-            const Text('Loan Purpose'),
-            TextField(
-                controller: _purposeCtrl, decoration: inputStyle('Purpose')),
-            const SizedBox(height: 10),
-            const Text('Bank Country'),
-            TextField(
-                controller: _bankCountryCtrl,
-                decoration: inputStyle('Bank country')),
-            const SizedBox(height: 10),
-            const Text('Bank Name'),
-            TextField(
-                controller: _bankNameCtrl, decoration: inputStyle('Bank name')),
-            const SizedBox(height: 10),
-            const Text('Account Holder Name'),
-            TextField(
-                controller: _holderCtrl, decoration: inputStyle('Holder name')),
-            const SizedBox(height: 10),
-            const Text('Account Number / IBAN'),
-            TextField(
-                controller: _accNumCtrl,
-                decoration: inputStyle('Account number')),
-            const SizedBox(height: 10),
-            const Text('SWIFT / BIC / Routing'),
-            TextField(
-                controller: _swiftCtrl,
-                decoration: inputStyle('SWIFT / Routing')),
-          ],
-        );
-      case 3:
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('ID & Selfie Verification',
-                style: TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.bold, color: kNavy)),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              value: _idType,
-              decoration: inputStyle('Select ID type'),
-              items: const [
-                DropdownMenuItem(
-                    value: 'National ID', child: Text('National ID')),
-                DropdownMenuItem(value: 'Passport', child: Text('Passport')),
-              ],
-              onChanged: (v) => setState(() => _idType = v),
-            ),
-            const SizedBox(height: 12),
-            _docButton('Front ID', _frontId, (n) => _frontId = n),
-            const SizedBox(height: 10),
-            _docButton('Back ID', _backId, (n) => _backId = n),
-            const SizedBox(height: 10),
-            _docButton('Live Selfie', _selfie, (n) => _selfie = n),
-          ],
-        );
-      default:
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Agreement & PIN',
-                style: TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.bold, color: kNavy)),
-            CheckboxListTile(
-              value: _agreed,
-              activeColor: kGreen,
-              onChanged: (v) => setState(() => _agreed = v ?? false),
-              title: const Text('I agree to loan terms and conditions.'),
-            ),
-            const SizedBox(height: 10),
-            const Text('4-Digit PIN'),
-            TextField(
-              controller: _pinCtrl,
-              obscureText: true,
-              maxLength: 4,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: inputStyle('4-digit PIN'),
-            ),
-            ...widget.config.customDetails.where((e) => e.enabled).map((item) {
-              return Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(item.title),
-                    TextField(
-                      controller: _extraCtrls[item.id],
-                      decoration: inputStyle(item.value),
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
-        );
+  @override
+  Widget build(BuildContext context) {
+    if (_user == null) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-  }
 
-  Widget _docButton(String label, String? file, ValueChanged<String> onPicked) {
-    return ListTile(
-      tileColor: Colors.white,
-      title: Text(label),
-      subtitle: Text(file ?? 'Not selected'),
-      trailing: ElevatedButton(
-        onPressed: () => _pickDoc(onPicked),
-        child: Text(file == null ? 'Upload' : 'Change'),
+    final status = _app == null ? 'Unverified' : (_app!['status'] ?? 'Unverified');
+    final reason = _app?['adminReason'] ?? '';
+    final baseRef = _settings?['baseReferralUrl'] ?? '';
+    final myRefLink = '$baseRef${_user!['myReferralCode']}';
+    final picPath = _user!['profilePicPath'] ?? '';
+
+    Color badgeColor = Colors.grey.shade300;
+    Color badgeText = Colors.black87;
+    if (status == 'Waiting for approval') {
+      badgeColor = Colors.amber.shade200;
+      badgeText = Colors.amber.shade900;
+    } else if (status == 'Approved') {
+      badgeColor = Colors.green.shade200;
+      badgeText = Colors.green.shade900;
+    } else if (status == 'Rejected' || status == 'Resubmit Required') {
+      badgeColor = Colors.red.shade200;
+      badgeText = Colors.red.shade900;
+    }
+
+    final needsResubmit =
+        status == 'Rejected' || status == 'Resubmit Required';
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF3F6F9),
+      appBar: AppBar(
+        title: const Text('Payvex Loan',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        backgroundColor: const Color(0xFF0F766E),
+        foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            onPressed: widget.onLogout,
+            icon: const Icon(Icons.logout),
+            tooltip: 'Logout',
+          ),
+        ],
       ),
-    );
-  }
-}
-
-class AdminScreen extends StatefulWidget {
-  final List<LoanApplicationRecord> applications;
-  final AppConfig config;
-  final Future<void> Function(AppConfig) onConfigChanged;
-  final Future<void> Function() onDecisionChanged;
-
-  const AdminScreen({
-    super.key,
-    required this.applications,
-    required this.config,
-    required this.onConfigChanged,
-    required this.onDecisionChanged,
-  });
-
-  @override
-  State<AdminScreen> createState() => _AdminScreenState();
-}
-
-class _AdminScreenState extends State<AdminScreen> {
-  int _tab = 0;
-  late final TextEditingController _refLinkCtrl =
-      TextEditingController(text: widget.config.referralBaseLink);
-
-  @override
-  void dispose() {
-    _refLinkCtrl.dispose();
-    super.dispose();
-  }
-
-  void _showApplicationDetails(LoanApplicationRecord app) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.78,
-        maxChildSize: 0.92,
-        builder: (_, controller) => ListView(
-          controller: controller,
-          padding: const EdgeInsets.all(18),
+      body: RefreshIndicator(
+        onRefresh: _refreshData,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
           children: [
-            Text(
-              '${app.fullName} (${app.applicationId})',
-              style: const TextStyle(
-                  fontSize: 18, fontWeight: FontWeight.bold, color: kNavy),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Status: ${statusLabel(app.status)}',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: app.status == ApprovalStatus.approved
-                    ? kGreen
-                    : app.status == ApprovalStatus.rejected
-                        ? Colors.red
-                        : Colors.amber.shade800,
+            // Profile & Credit Banner
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF134E4A), Color(0xFF0F766E)],
+                ),
+                borderRadius: BorderRadius.circular(18),
               ),
-            ),
-            const Divider(height: 20),
-            _detailRow('Account Name', app.accountName),
-            _detailRow('Account Phone', app.accountPhone),
-            _detailRow('Full Name', app.fullName),
-            _detailRow('Date of Birth', app.dateOfBirth),
-            _detailRow('Gender', app.gender),
-            _detailRow('Phone Number', app.phoneNumber),
-            _detailRow('Email', app.email),
-            _detailRow('Country / City', '${app.country}, ${app.city}'),
-            _detailRow('Postal Code', app.postalCode),
-            _detailRow('Employment', app.employmentStatus),
-            _detailRow('Employer / Business', app.employerOrBusiness),
-            _detailRow('Monthly Income', '\$${app.monthlyIncome}'),
-            _detailRow('Emergency Contact',
-                '${app.emergencyContactName} (${app.emergencyContactPhone})'),
-            _detailRow('Relationship', app.relationship),
-            _detailRow(
-                'Loan Amount', '\$${app.loanAmountUsd.toStringAsFixed(2)}'),
-            _detailRow('Duration', '${app.durationDays} days'),
-            _detailRow('Loan Purpose', app.loanPurpose),
-            _detailRow('Bank Country', app.bankCountry),
-            _detailRow('Bank Name', app.bankName),
-            _detailRow('Account Holder', app.accountHolderName),
-            _detailRow('Account / IBAN', app.accountNumberOrIban),
-            _detailRow('SWIFT / Routing', app.swiftOrRouting),
-            _detailRow('ID Type', app.idType),
-            _detailRow('Front ID', app.frontIdFileName),
-            _detailRow('Back ID', app.backIdFileName),
-            _detailRow('Selfie', app.selfieFileName),
-            _detailRow('Referred By', app.referredByCode ?? 'None'),
-            ...app.extraDetails.entries
-                .map((e) => _detailRow(e.key, e.value)),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      setState(() => app.status = ApprovalStatus.approved);
-                      await widget.onDecisionChanged();
-                      if (ctx.mounted) Navigator.pop(ctx);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: kGreen,
-                      foregroundColor: Colors.white,
-                    ),
-                    child: const Text('Approve'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      setState(() => app.status = ApprovalStatus.rejected);
-                      await widget.onDecisionChanged();
-                      if (ctx.mounted) Navigator.pop(ctx);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.red,
-                      foregroundColor: Colors.white,
-                    ),
-                    child: const Text('Reject'),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _detailRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 135,
-            child: Text(
-              '$label:',
-              style: const TextStyle(
-                  fontWeight: FontWeight.w600, color: Colors.black54),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value.isEmpty ? 'N/A' : value,
-              style: const TextStyle(fontWeight: FontWeight.w600, color: kNavy),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _editDetail(CustomDetailItem item) async {
-    final titleCtrl = TextEditingController(text: item.title);
-    final valCtrl = TextEditingController(text: item.value);
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Edit Detail'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(controller: titleCtrl, decoration: inputStyle('Title')),
-            const SizedBox(height: 10),
-            TextField(
-                controller: valCtrl, decoration: inputStyle('Default / Hint')),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () async {
-              if (titleCtrl.text.trim().isEmpty) return;
-              setState(() {
-                item.title = titleCtrl.text.trim();
-                item.value = valCtrl.text.trim();
-              });
-              await widget.onConfigChanged(widget.config);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Update'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _addDetail() async {
-    final titleCtrl = TextEditingController();
-    final valCtrl = TextEditingController();
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add Custom Detail'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(controller: titleCtrl, decoration: inputStyle('Title')),
-            const SizedBox(height: 10),
-            TextField(
-                controller: valCtrl, decoration: inputStyle('Default / Hint')),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () async {
-              if (titleCtrl.text.trim().isEmpty) return;
-              setState(() {
-                widget.config.customDetails.add(
-                  CustomDetailItem(
-                    id: 'd_${DateTime.now().millisecondsSinceEpoch}',
-                    title: titleCtrl.text.trim(),
-                    value: valCtrl.text.trim(),
-                  ),
-                );
-              });
-              await widget.onConfigChanged(widget.config);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: const TopBar(title: 'Admin Dashboard', showBack: true),
-      body: _tab == 0
-          ? widget.applications.isEmpty
-              ? const Center(child: Text('No applications yet.'))
-              : ListView.builder(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: widget.applications.length,
-                  itemBuilder: (_, i) {
-                    final app = widget.applications[i];
-                    return Card(
-                      color: Colors.white,
-                      margin: const EdgeInsets.only(bottom: 12),
-                      child: ListTile(
-                        onTap: () => _showApplicationDetails(app),
-                        title: Text('${app.fullName} (${app.applicationId})'),
-                        subtitle: Text(
-                            '\$${app.loanAmountUsd.toStringAsFixed(2)} • ${statusLabel(app.status)} • Tap for all details'),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      GestureDetector(
+                        onTap: _changeProfilePic,
+                        child: Stack(
                           children: [
-                            TextButton(
-                              onPressed: () async {
-                                setState(
-                                    () => app.status = ApprovalStatus.approved);
-                                await widget.onDecisionChanged();
-                              },
-                              child: const Text('Approve',
-                                  style: TextStyle(color: kGreen)),
+                            CircleAvatar(
+                              radius: 34,
+                              backgroundColor: Colors.emerald,
+                              backgroundImage: (picPath.isNotEmpty &&
+                                      File(picPath).existsSync())
+                                  ? FileImage(File(picPath))
+                                  : null,
+                              child: (picPath.isEmpty ||
+                                      !File(picPath).existsSync())
+                                  ? Text(
+                                      (_user!['fullName'] ?? 'U')[0]
+                                          .toUpperCase(),
+                                      style: const TextStyle(
+                                          fontSize: 24,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.white),
+                                    )
+                                  : null,
                             ),
-                            TextButton(
-                              onPressed: () async {
-                                setState(
-                                    () => app.status = ApprovalStatus.rejected);
-                                await widget.onDecisionChanged();
-                              },
-                              child: const Text('Reject',
-                                  style: TextStyle(color: Colors.red)),
+                            Positioned(
+                              bottom: 0,
+                              right: 0,
+                              child: Container(
+                                padding: const EdgeInsets.all(4),
+                                decoration: const BoxDecoration(
+                                  color: Colors.white,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(Icons.camera_alt,
+                                    size: 14, color: Color(0xFF0F766E)),
+                              ),
                             ),
                           ],
                         ),
                       ),
-                    );
-                  },
-                )
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                const Text('Set App / Referral Link to Share & Copy',
-                    style:
-                        TextStyle(fontWeight: FontWeight.bold, color: kNavy)),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _refLinkCtrl,
-                  decoration: inputStyle('https://payvexloan.app/join?ref={code}'),
-                ),
-                const SizedBox(height: 10),
-                ElevatedButton(
-                  onPressed: () async {
-                    widget.config.referralBaseLink = _refLinkCtrl.text.trim();
-                    await widget.onConfigChanged(widget.config);
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Referral link saved.')),
-                    );
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: kNavy,
-                    foregroundColor: Colors.white,
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _user!['fullName'] ?? '',
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold),
+                            ),
+                            Text(
+                              _user!['phone'] ?? '',
+                              style: const TextStyle(
+                                  color: Colors.tealAccent, fontSize: 12),
+                            ),
+                            const SizedBox(height: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: badgeColor,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(
+                                status,
+                                style: TextStyle(
+                                    color: badgeText,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  child: const Text('Save Referral Link'),
+                  const Divider(color: Colors.white24, height: 24),
+                  const Text('Kikomo cha Mkopo (Credit Limit)',
+                      style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  Text(
+                    '\$$_creditLimit',
+                    style: const TextStyle(
+                        color: Color(0xFF34D399),
+                        fontSize: 30,
+                        fontWeight: FontWeight.w900),
+                  ),
+                  Text(
+                    'Msingi \$500 + \$100 kwa rufaa zilizoidhinishwa ($_approvedReferralsCount)',
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+
+            // Admin Reason / Resubmit Box
+            if (needsResubmit ||
+                (status == 'Approved' && reason.toString().isNotEmpty)) ...[
+              const SizedBox(height: 14),
+              Card(
+                color: needsResubmit ? Colors.red.shade50 : Colors.green.shade50,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(
+                      color: needsResubmit ? Colors.red : Colors.green),
                 ),
-                const SizedBox(height: 20),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Application Form Custom Details',
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        needsResubmit
+                            ? 'Ujumbe wa Msimamizi ($status)'
+                            : 'Maelezo ya Idhini',
                         style: TextStyle(
-                            fontWeight: FontWeight.bold, color: kNavy)),
-                    ElevatedButton(
-                        onPressed: _addDetail, child: const Text('Add Detail')),
+                            fontWeight: FontWeight.bold,
+                            color: needsResubmit
+                                ? Colors.red.shade900
+                                : Colors.green.shade900),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(reason.toString().isEmpty
+                          ? 'Tafadhali kagua taarifa zako na picha ili zilingane na kitambulisho/benki.'
+                          : reason),
+                      if (needsResubmit) ...[
+                        const SizedBox(height: 10),
+                        ElevatedButton.icon(
+                          onPressed: () async {
+                            await Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => FiveStepLoanFormScreen(
+                                  user: _user!,
+                                  maxLimit: _creditLimit,
+                                  existingApp: _app,
+                                  isResubmit: true,
+                                ),
+                              ),
+                            );
+                            _refreshData();
+                          },
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Resubmit & Edit Application'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.amber.shade800,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 16),
+
+            // Loan Application Card
+            Card(
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Ombi la Mkopo',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    if (_app != null) ...[
+                      Text('Kiasi: \$${_app!['loanAmount']} | Muda: ${_app!['duration']} siku'),
+                      Text('Benki: ${_app!['bankName']} (${_app!['bankAccount']})'),
+                      const SizedBox(height: 10),
+                    ] else
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 10),
+                        child: Text(
+                            'Kamilisha hatua 5 za maombi ili kuomba mkopo hadi \$$_creditLimit.'),
+                      ),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 46,
+                      child: ElevatedButton(
+                        onPressed: (status == 'Unverified' || needsResubmit)
+                            ? () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => FiveStepLoanFormScreen(
+                                      user: _user!,
+                                      maxLimit: _creditLimit,
+                                      existingApp: _app,
+                                      isResubmit: needsResubmit,
+                                    ),
+                                  ),
+                                );
+                                _refreshData();
+                              }
+                            : null,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF0F766E),
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                        ),
+                        child: Text(
+                          _app == null
+                              ? 'Anza Maombi ya Mkopo'
+                              : (needsResubmit
+                                  ? 'Tuma Tena Ombi (Resubmit)'
+                                  : 'Hali ya Ombi: $status'),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
-                ...widget.config.customDetails.map(
-                  (d) => ListTile(
-                    title: Text(d.title),
-                    subtitle: Text(d.value),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // Referral Link Card
+            Card(
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Kiungo Chako cha Rufaa',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 4),
+                    const Text(
+                        'Alika marafiki; kila rufaa iliyoidhinishwa huongeza \$100 kwenye kikomo chako.',
+                        style: TextStyle(fontSize: 12, color: Colors.black54)),
+                    const SizedBox(height: 10),
+                    Row(
                       children: [
-                        IconButton(
-                          icon: const Icon(Icons.edit, color: kNavy),
-                          onPressed: () => _editDetail(d),
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade100,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.grey.shade300),
+                            ),
+                            child: Text(myRefLink,
+                                style: const TextStyle(fontSize: 12)),
+                          ),
                         ),
-                        IconButton(
-                          icon: const Icon(Icons.delete, color: Colors.red),
-                          onPressed: () async {
-                            setState(() => widget.config.customDetails.remove(d));
-                            await widget.onConfigChanged(widget.config);
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: myRefLink));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text('Kiungo kimenakiliwa!')),
+                            );
                           },
+                          icon: const Icon(Icons.copy, size: 16),
+                          label: const Text('Copy'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF0F766E),
+                            foregroundColor: Colors.white,
+                          ),
                         ),
                       ],
                     ),
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 14),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                TextButton(
+                  onPressed: () => _showLegalDialog(
+                    'Privacy Policy',
+                    'Payvex Loan hukusanya taarifa binafsi, maelezo ya benki, na picha za kitambulisho kwa ajili ya uhakiki wa mkopo na usalama pekee.',
                   ),
+                  child: const Text('Privacy Policy'),
+                ),
+                const Text('•'),
+                TextButton(
+                  onPressed: () => _showLegalDialog(
+                    'Terms & Conditions',
+                    'Mwombaji lazima atoe kitambulisho halali na akaunti ya benki inayolingana. Kikomo huanza \$500 na huongezeka \$100 kwa kila rufaa iliyoidhinishwa. Muda wa malipo ni siku 14, 30, au 60.',
+                  ),
+                  child: const Text('Terms & Conditions'),
                 ),
               ],
             ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _tab,
-        selectedItemColor: kNavy,
-        onTap: (i) => setState(() => _tab = i),
-        items: const [
-          BottomNavigationBarItem(
-              icon: Icon(Icons.assignment), label: 'Applications'),
-          BottomNavigationBarItem(icon: Icon(Icons.edit), label: 'Edit / Link'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ==================== 3. 5-STEP LOAN APPLICATION FORM ====================
+class FiveStepLoanFormScreen extends StatefulWidget {
+  final Map<String, dynamic> user;
+  final int maxLimit;
+  final Map<String, dynamic>? existingApp;
+  final bool isResubmit;
+
+  const FiveStepLoanFormScreen({
+    super.key,
+    required this.user,
+    required this.maxLimit,
+    this.existingApp,
+    required this.isResubmit,
+  });
+
+  @override
+  State<FiveStepLoanFormScreen> createState() => _FiveStepLoanFormScreenState();
+}
+
+class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
+  int _step = 0;
+  List<String> _customFieldLabels = [];
+  final Map<String, TextEditingController> _customControllers = {};
+
+  // Step 1
+  late final TextEditingController _fullName;
+  late final TextEditingController _dob;
+  String _gender = 'Male';
+  late final TextEditingController _phone;
+  late final TextEditingController _email;
+  late final TextEditingController _country;
+  late final TextEditingController _city;
+  late final TextEditingController _postal;
+
+  // Step 2
+  String _employment = 'Employed Full-Time';
+  late final TextEditingController _income;
+  late final TextEditingController _emergName;
+  late final TextEditingController _emergPhone;
+  late final TextEditingController _emergRel;
+
+  // Step 3
+  late final TextEditingController _amount;
+  int _duration = 30;
+  late final TextEditingController _purpose;
+  late final TextEditingController _bankName;
+  late final TextEditingController _bankAccount;
+
+  // Step 4
+  String _idType = 'National ID';
+  String _idFrontPath = '';
+  String _idBackPath = '';
+  String _selfiePath = '';
+
+  // Step 5
+  late final TextEditingController _pin;
+  bool _acceptedTerms = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existingApp;
+    _fullName =
+        TextEditingController(text: e?['fullName'] ?? widget.user['fullName'] ?? '');
+    _dob = TextEditingController(text: e?['dob'] ?? '');
+    _gender = e?['gender'] ?? 'Male';
+    _phone =
+        TextEditingController(text: e?['phone'] ?? widget.user['phone'] ?? '');
+    _email = TextEditingController(text: e?['email'] ?? '');
+    _country = TextEditingController(text: e?['country'] ?? 'Kenya');
+    _city = TextEditingController(text: e?['city'] ?? '');
+    _postal = TextEditingController(text: e?['postal'] ?? '');
+
+    _employment = e?['employment'] ?? 'Employed Full-Time';
+    _income = TextEditingController(text: '${e?['income'] ?? ''}');
+    _emergName = TextEditingController(text: e?['emergName'] ?? '');
+    _emergPhone = TextEditingController(text: e?['emergPhone'] ?? '');
+    _emergRel = TextEditingController(text: e?['emergRel'] ?? '');
+
+    _amount = TextEditingController(text: '${e?['loanAmount'] ?? ''}');
+    _duration = e?['duration'] ?? 30;
+    _purpose = TextEditingController(text: e?['purpose'] ?? '');
+    _bankName = TextEditingController(text: e?['bankName'] ?? '');
+    _bankAccount = TextEditingController(text: e?['bankAccount'] ?? '');
+
+    _idType = e?['idType'] ?? 'National ID';
+    _idFrontPath = e?['idFrontPath'] ?? '';
+    _idBackPath = e?['idBackPath'] ?? '';
+    _selfiePath = e?['selfiePath'] ?? '';
+
+    _pin = TextEditingController(text: e?['pin'] ?? '');
+    _loadCustomFields();
+  }
+
+  Future<void> _loadCustomFields() async {
+    final settings = await AppStore.getSettings();
+    final labels = List<String>.from(settings['customFields'] ?? []);
+    final savedAnswers =
+        Map<String, dynamic>.from(widget.existingApp?['customAnswers'] ?? {});
+    for (final lbl in labels) {
+      _customControllers[lbl] =
+          TextEditingController(text: '${savedAnswers[lbl] ?? ''}');
+    }
+    setState(() => _customFieldLabels = labels);
+  }
+
+  Future<void> _pickKycPhoto(String target) async {
+    final picker = ImagePicker();
+    final picked =
+        await picker.pickImage(source: ImageSource.gallery, imageQuality: 70);
+    if (picked == null) return;
+    setState(() {
+      if (target == 'front') _idFrontPath = picked.path;
+      if (target == 'back') _idBackPath = picked.path;
+      if (target == 'selfie') _selfiePath = picked.path;
+    });
+  }
+
+  void _nextStep() {
+    if (_step == 0) {
+      if (_fullName.text.trim().isEmpty ||
+          _dob.text.trim().isEmpty ||
+          _phone.text.trim().isEmpty ||
+          _email.text.trim().isEmpty ||
+          _city.text.trim().isEmpty) {
+        _toast('Kamilisha sehemu zote za Hatua ya 1.');
+        return;
+      }
+    } else if (_step == 1) {
+      if (_income.text.trim().isEmpty ||
+          _emergName.text.trim().isEmpty ||
+          _emergPhone.text.trim().isEmpty ||
+          _emergRel.text.trim().isEmpty) {
+        _toast('Kamilisha sehemu zote za Hatua ya 2.');
+        return;
+      }
+    } else if (_step == 2) {
+      final amt = double.tryParse(_amount.text.trim()) ?? 0;
+      if (amt <= 0 ||
+          amt > widget.maxLimit ||
+          _purpose.text.trim().isEmpty ||
+          _bankName.text.trim().isEmpty ||
+          _bankAccount.text.trim().isEmpty) {
+        _toast(
+            'Weka kiasi halali (hadi \$${widget.maxLimit}), madhumuni, benki na akaunti.');
+        return;
+      }
+    } else if (_step == 3) {
+      if (_idFrontPath.isEmpty ||
+          _idBackPath.isEmpty ||
+          _selfiePath.isEmpty) {
+        _toast('Pakia picha zote 3: ID Front, ID Back, na Selfie.');
+        return;
+      }
+    }
+    setState(() => _step++);
+  }
+
+  void _toast(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _submit() async {
+    final pinVal = _pin.text.trim();
+    if (!RegExp(r'^\d{4}$').hasMatch(pinVal)) {
+      _toast('PIN lazima iwe tarakimu 4.');
+      return;
+    }
+    if (!_acceptedTerms) {
+      _toast('Kubali sheria na masharti kwanza.');
+      return;
+    }
+
+    final customAnswers = <String, String>{};
+    for (final lbl in _customFieldLabels) {
+      customAnswers[lbl] = _customControllers[lbl]?.text.trim() ?? '';
+    }
+
+    final appData = {
+      'userPhone': widget.user['phone'],
+      'fullName': _fullName.text.trim(),
+      'dob': _dob.text.trim(),
+      'gender': _gender,
+      'phone': _phone.text.trim(),
+      'email': _email.text.trim(),
+      'country': _country.text.trim(),
+      'city': _city.text.trim(),
+      'postal': _postal.text.trim(),
+      'employment': _employment,
+      'income': _income.text.trim(),
+      'emergName': _emergName.text.trim(),
+      'emergPhone': _emergPhone.text.trim(),
+      'emergRel': _emergRel.text.trim(),
+      'loanAmount': _amount.text.trim(),
+      'duration': _duration,
+      'purpose': _purpose.text.trim(),
+      'bankName': _bankName.text.trim(),
+      'bankAccount': _bankAccount.text.trim(),
+      'idType': _idType,
+      'idFrontPath': _idFrontPath,
+      'idBackPath': _idBackPath,
+      'selfiePath': _selfiePath,
+      'pin': pinVal,
+      'customAnswers': customAnswers,
+      'status': 'Waiting for approval',
+      'adminReason': '',
+      'submittedAt': DateTime.now().toString().substring(0, 16),
+    };
+
+    final apps = await AppStore.getApps();
+    final idx = apps.indexWhere((a) => a['userPhone'] == widget.user['phone']);
+    if (idx != -1) {
+      apps[idx] = appData;
+    } else {
+      apps.add(appData);
+    }
+    await AppStore.saveApps(apps);
+
+    if (!mounted) return;
+    _toast('Ombi limetumwa! Hali: Waiting for approval.');
+    Navigator.pop(context);
+  }
+
+  Widget _photoTile(String label, String path, VoidCallback onTap) {
+    final exists = path.isNotEmpty && File(path).existsSync();
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 110,
+        decoration: BoxDecoration(
+          color: Colors.grey.shade100,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.teal.shade300),
+        ),
+        child: exists
+            ? ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.file(File(path), fit: BoxFit.cover),
+              )
+            : Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.upload_file, color: Color(0xFF0F766E)),
+                  const SizedBox(height: 4),
+                  Text(label,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                          fontSize: 11, fontWeight: FontWeight.bold)),
+                ],
+              ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stepTitles = [
+      'Hatua 1: Binafsi & Mawasiliano',
+      'Hatua 2: Kazi/Biashara & Dharura',
+      'Hatua 3: Mkopo & Benki',
+      'Hatua 4: Utambulisho & Picha',
+      'Hatua 5: PIN & Uthibitisho',
+    ];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.isResubmit
+            ? 'Resubmit Ombi (Hatua ${_step + 1}/5)'
+            : 'Fomu ya Mkopo (Hatua ${_step + 1}/5)'),
+        backgroundColor: const Color(0xFF0F766E),
+        foregroundColor: Colors.white,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          LinearProgressIndicator(value: (_step + 1) / 5),
+          const SizedBox(height: 12),
+          Text(stepTitles[_step],
+              style:
+                  const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 14),
+          if (_step == 0) ...[
+            TextField(
+                controller: _fullName,
+                decoration: const InputDecoration(labelText: 'Jina Kamili *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _dob,
+                decoration: const InputDecoration(
+                    labelText: 'Tarehe ya Kuzaliwa (YYYY-MM-DD) *')),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              value: _gender,
+              decoration: const InputDecoration(labelText: 'Jinsia *'),
+              items: const [
+                DropdownMenuItem(value: 'Male', child: Text('Male')),
+                DropdownMenuItem(value: 'Female', child: Text('Female')),
+                DropdownMenuItem(value: 'Other', child: Text('Other')),
+              ],
+              onChanged: (v) => setState(() => _gender = v ?? 'Male'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _phone,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(labelText: 'Simu *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _email,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(labelText: 'Barua Pepe *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _country,
+                decoration: const InputDecoration(labelText: 'Nchi *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _city,
+                decoration: const InputDecoration(labelText: 'Mji *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _postal,
+                decoration: const InputDecoration(labelText: 'Msimbo wa Posta')),
+          ] else if (_step == 1) ...[
+            DropdownButtonFormField<String>(
+              value: _employment,
+              decoration:
+                  const InputDecoration(labelText: 'Hali ya Ajira / Biashara *'),
+              items: const [
+                DropdownMenuItem(
+                    value: 'Employed Full-Time', child: Text('Employed Full-Time')),
+                DropdownMenuItem(
+                    value: 'Self-Employed / Business',
+                    child: Text('Self-Employed / Business')),
+                DropdownMenuItem(value: 'Freelance', child: Text('Freelance')),
+              ],
+              onChanged: (v) =>
+                  setState(() => _employment = v ?? 'Employed Full-Time'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _income,
+                keyboardType: TextInputType.number,
+                decoration:
+                    const InputDecoration(labelText: 'Kipato cha Kila Mwezi (\$) *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _emergName,
+                decoration:
+                    const InputDecoration(labelText: 'Jina la Mtu wa Dharura *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _emergPhone,
+                keyboardType: TextInputType.phone,
+                decoration:
+                    const InputDecoration(labelText: 'Simu ya Mtu wa Dharura *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _emergRel,
+                decoration: const InputDecoration(
+                    labelText: 'Uhusiano na Mtu wa Dharura *')),
+          ] else if (_step == 2) ...[
+            TextField(
+              controller: _amount,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                  labelText: 'Kiasi cha Mkopo (\$ Max: ${widget.maxLimit}) *'),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<int>(
+              value: _duration,
+              decoration:
+                  const InputDecoration(labelText: 'Muda wa Mkopo (Siku) *'),
+              items: const [
+                DropdownMenuItem(value: 14, child: Text('Siku 14')),
+                DropdownMenuItem(value: 30, child: Text('Siku 30')),
+                DropdownMenuItem(value: 60, child: Text('Siku 60')),
+              ],
+              onChanged: (v) => setState(() => _duration = v ?? 30),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _purpose,
+                decoration:
+                    const InputDecoration(labelText: 'Madhumuni ya Mkopo *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _bankName,
+                decoration:
+                    const InputDecoration(labelText: 'Jina la Benki *')),
+            const SizedBox(height: 10),
+            TextField(
+                controller: _bankAccount,
+                decoration: const InputDecoration(
+                    labelText: 'Nambari ya Akaunti ya Benki *')),
+          ] else if (_step == 3) ...[
+            DropdownButtonFormField<String>(
+              value: _idType,
+              decoration:
+                  const InputDecoration(labelText: 'Aina ya Kitambulisho *'),
+              items: const [
+                DropdownMenuItem(value: 'National ID', child: Text('National ID')),
+                DropdownMenuItem(value: 'Passport', child: Text('Passport')),
+                DropdownMenuItem(
+                    value: 'Driver License', child: Text('Driver License')),
+              ],
+              onChanged: (v) => setState(() => _idType = v ?? 'National ID'),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                    child: _photoTile('ID Front', _idFrontPath,
+                        () => _pickKycPhoto('front'))),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: _photoTile(
+                        'ID Back', _idBackPath, () => _pickKycPhoto('back'))),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: _photoTile(
+                        'Selfie', _selfiePath, () => _pickKycPhoto('selfie'))),
+              ],
+            ),
+          ] else if (_step == 4) ...[
+            TextField(
+              controller: _pin,
+              keyboardType: TextInputType.number,
+              maxLength: 4,
+              obscureText: true,
+              decoration: const InputDecoration(
+                  labelText: 'Nambari ya Siri (PIN ya Tarakimu 4) *'),
+            ),
+            ..._customFieldLabels.map((lbl) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: TextField(
+                    controller: _customControllers[lbl],
+                    decoration: InputDecoration(labelText: '$lbl *'),
+                  ),
+                )),
+            CheckboxListTile(
+              value: _acceptedTerms,
+              onChanged: (v) => setState(() => _acceptedTerms = v ?? false),
+              title: const Text(
+                'Ninakubali sheria na masharti na uthibitisho wa taarifa zangu.',
+                style: TextStyle(fontSize: 12),
+              ),
+              controlAffinity: ListTileControlAffinity.leading,
+            ),
+          ],
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              if (_step > 0)
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => setState(() => _step--),
+                    child: const Text('Nyuma'),
+                  ),
+                ),
+              if (_step > 0) const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: _step < 4 ? _nextStep : _submit,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0F766E),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  child: Text(_step < 4 ? 'Endelea' : 'Wasilisha Ombi'),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
   }
 }
 
-class TopBar extends StatelessWidget implements PreferredSizeWidget {
-  final String title;
-  final bool showBack;
-  final VoidCallback? onBack;
-
-  const TopBar({
-    super.key,
-    required this.title,
-    this.showBack = true,
-    this.onBack,
-  });
+// ==================== 4. ADMIN DASHBOARD ====================
+class AdminDashboardScreen extends StatefulWidget {
+  final VoidCallback onLogout;
+  const AdminDashboardScreen({super.key, required this.onLogout});
 
   @override
-  Size get preferredSize => const Size.fromHeight(60);
+  State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
+}
+
+class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
+  List> _apps = [];
+  List> _users = [];
+  final TextEditingController _baseRefController = TextEditingController();
+  final TextEditingController _newFieldController = TextEditingController();
+  List<String> _customFields = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAdminData();
+  }
+
+  Future<void> _loadAdminData() async {
+    final apps = await AppStore.getApps();
+    final users = await AppStore.getUsers();
+    final settings = await AppStore.getSettings();
+    setState(() {
+      _apps = apps;
+      _users = users;
+      _baseRefController.text = settings['baseReferralUrl'] ?? '';
+      _customFields = List<String>.from(settings['customFields'] ?? []);
+    });
+  }
+
+  Future<void> _saveBaseRef() async {
+    final s = await AppStore.getSettings();
+    s['baseReferralUrl'] = _baseRefController.text.trim();
+    await AppStore.saveSettings(s);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Kiungo kikuu cha rufaa kimehifadhiwa.')));
+  }
+
+  Future<void> _addCustomField() async {
+    final txt = _newFieldController.text.trim();
+    if (txt.isEmpty) return;
+    _customFields.add(txt);
+    final s = await AppStore.getSettings();
+    s['customFields'] = _customFields;
+    await AppStore.saveSettings(s);
+    _newFieldController.clear();
+    setState(() {});
+  }
+
+  Future<void> _removeCustomField(int idx) async {
+    _customFields.removeAt(idx);
+    final s = await AppStore.getSettings();
+    s['customFields'] = _customFields;
+    await AppStore.saveSettings(s);
+    setState(() {});
+  }
+
+  Future<void> _updateAppDecision(
+      int index, String status, String reason) async {
+    _apps[index]['status'] = status;
+    _apps[index]['adminReason'] = reason;
+    await AppStore.saveApps(_apps);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Hali imebadilishwa kuwa: $status')),
+    );
+    setState(() {});
+  }
+
+  Widget _adminImg(String path, String label) {
+    final exists = path.isNotEmpty && File(path).existsSync();
+    return Column(
+      children: [
+        Text(label, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 4),
+        Container(
+          height: 85,
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: Colors.grey.shade200,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: exists
+              ? ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.file(File(path), fit: BoxFit.cover),
+                )
+              : const Center(child: Text('No Image', style: TextStyle(fontSize: 10))),
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return AppBar(
-      backgroundColor: kNavy,
-      foregroundColor: Colors.white,
-      automaticallyImplyLeading: false,
-      leading: showBack
-          ? IconButton(
-              icon: const Icon(Icons.arrow_back, color: Colors.white),
-              onPressed: onBack ?? () => Navigator.pop(context),
-            )
-          : null,
-      title: Text(
-        title,
-        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+    return Scaffold(
+      backgroundColor: const Color(0xFFF3F6F9),
+      appBar: AppBar(
+        title: const Text('Admin — ${AdminConfig.name}',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+        backgroundColor: const Color(0xFF0F172A),
+        foregroundColor: Colors.white,
+        actions: [
+          IconButton(onPressed: widget.onLogout, icon: const Icon(Icons.logout)),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          // Master Referral URL
+          Card(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Kiungo Kikuu cha Rufaa',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _baseRefController,
+                          decoration: const InputDecoration(
+                              isDense: true, labelText: 'Base Referral URL'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        onPressed: _saveBaseRef,
+                        child: const Text('Hifadhi'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Custom Extra Form Fields
+          Card(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Vipengele vya Ziada vya Fomu (Hatua 5)',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _newFieldController,
+                          decoration: const InputDecoration(
+                              isDense: true,
+                              labelText: 'Swali / Kipengele kipya'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        onPressed: _addCustomField,
+                        child: const Text('+ Ongeza'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ...List.generate(
+                    _customFields.length,
+                    (i) => ListTile(
+                      dense: true,
+                      title: Text(_customFields[i]),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.delete, color: Colors.red),
+                        onPressed: () => _removeCustomField(i),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 16),
+          Text('Maombi Yote (${_apps.length})',
+              style:
+                  const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+
+          ...List.generate(_apps.length, (idx) {
+            final a = _apps[idx];
+            final userObj = _users.cast?>().firstWhere(
+                  (u) => u!['phone'] == a['userPhone'],
+                  orElse: () => null,
+                );
+            final profilePath = userObj?['profilePicPath'] ?? '';
+            String selectedStatus = a['status'] ?? 'Waiting for approval';
+            final reasonCtrl =
+                TextEditingController(text: a['adminReason'] ?? '');
+
+            final customMap =
+                Map<String, dynamic>.from(a['customAnswers'] ?? {});
+
+            return StatefulBuilder(builder: (ctx, setCardState) {
+              return Card(
+                margin: const EdgeInsets.only(bottom: 14),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16)),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 24,
+                            backgroundImage: (profilePath.isNotEmpty &&
+                                    File(profilePath).existsSync())
+                                ? FileImage(File(profilePath))
+                                : null,
+                            child: (profilePath.isEmpty ||
+                                    !File(profilePath).existsSync())
+                                ? const Icon(Icons.person)
+                                : null,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(a['fullName'] ?? '',
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15)),
+                                Text('${a['phone']} • ${a['email']}',
+                                    style: const TextStyle(fontSize: 12)),
+                              ],
+                            ),
+                          ),
+                          Chip(label: Text(a['status'] ?? '')),
+                        ],
+                      ),
+                      const Divider(),
+                      Text('DOB: ${a['dob']} (${a['gender']}) • ${a['city']}, ${a['country']} (${a['postal']})'),
+                      Text('Kazi: ${a['employment']} • Kipato: \$${a['income']}'),
+                      Text('Dharura: ${a['emergName']} (${a['emergRel']}) - ${a['emergPhone']}'),
+                      Text('Mkopo: \$${a['loanAmount']} (${a['duration']} days) • ${a['purpose']}'),
+                      Text('Benki: ${a['bankName']} • Akaunti: ${a['bankAccount']}'),
+                      Text('PIN ya Mwombaji: ${a['pin']} • ID: ${a['idType']}'),
+                      if (customMap.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        ...customMap.entries.map((e) => Text(
+                            '${e.key}: ${e.value}',
+                            style: const TextStyle(fontWeight: FontWeight.w600))),
+                      ],
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _adminImg(
+                                  a['idFrontPath'] ?? '', 'ID Front')),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child:
+                                  _adminImg(a['idBackPath'] ?? '', 'ID Back')),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child:
+                                  _adminImg(a['selfiePath'] ?? '', 'Selfie')),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        value: selectedStatus,
+                        decoration: const InputDecoration(
+                            isDense: true, labelText: 'Weka Hali'),
+                        items: const [
+                          DropdownMenuItem(
+                              value: 'Waiting for approval',
+                              child: Text('Waiting for approval')),
+                          DropdownMenuItem(
+                              value: 'Approved', child: Text('Approved')),
+                          DropdownMenuItem(
+                              value: 'Resubmit Required',
+                              child: Text('Resubmit Required')),
+                          DropdownMenuItem(
+                              value: 'Rejected', child: Text('Rejected')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            setCardState(() => selectedStatus = v);
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: reasonCtrl,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText:
+                              'Sababu / Maelezo (mf. tofauti ya kitambulisho/benki)',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton(
+                          onPressed: () => _updateAppDecision(
+                              idx, selectedStatus, reasonCtrl.text.trim()),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF0F766E),
+                            foregroundColor: Colors.white,
+                          ),
+                          child: const Text('Hifadhi Uamuzi'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            });
+          }),
+        ],
       ),
     );
   }
-}
-
-InputDecoration inputStyle(String hint) {
-  return InputDecoration(
-    hintText: hint,
-    filled: true,
-    fillColor: Colors.white,
-    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-    enabledBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(10),
-      borderSide: const BorderSide(color: kBorderGray),
-    ),
-    focusedBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(10),
-      borderSide: const BorderSide(color: kNavy, width: 1.5),
-    ),
-  );
 }
