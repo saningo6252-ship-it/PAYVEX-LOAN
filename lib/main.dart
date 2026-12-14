@@ -1,9 +1,8 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'payvex_store.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -36,85 +35,16 @@ class PayvexLoanApp extends StatelessWidget {
   }
 }
 
-// ==================== CONSTANTS & STORAGE ====================
-class AdminConfig {
-  static const String name = 'Loice Cherotich Marusoi';
-  static const List<String> phones = ['0794363801', '0794 363801'];
-  static const String pin = '3690';
-
-  static String normalize(String p) => p.replaceAll(RegExp(r'\s+'), '').trim();
-  static bool isAdminPhone(String p) =>
-      phones.map(normalize).contains(normalize(p));
-}
-
-class StorageKeys {
-  static const String users = 'payvex_users_v1';
-  static const String apps = 'payvex_apps_v1';
-  static const String session = 'payvex_session_v1';
-  static const String settings = 'payvex_settings_v1';
-}
-
-class AppStore {
-  static Future<SharedPreferences> _prefs() => SharedPreferences.getInstance();
-
-  static Future<List>> getUsers() async {
-    final p = await _prefs();
-    final raw = p.getString(StorageKeys.users);
-    if (raw == null) return [];
-    return List>.from(jsonDecode(raw));
+Map<String, dynamic>? _findByField(
+  List> items,
+  String key,
+  String? value,
+) {
+  if (value == null) return null;
+  for (final item in items) {
+    if (item[key]?.toString() == value) return item;
   }
-
-  static Future<void> saveUsers(List> users) async {
-    final p = await _prefs();
-    await p.setString(StorageKeys.users, jsonEncode(users));
-  }
-
-  static Future<List>> getApps() async {
-    final p = await _prefs();
-    final raw = p.getString(StorageKeys.apps);
-    if (raw == null) return [];
-    return List>.from(jsonDecode(raw));
-  }
-
-  static Future<void> saveApps(List> apps) async {
-    final p = await _prefs();
-    await p.setString(StorageKeys.apps, jsonEncode(apps));
-  }
-
-  static Future> getSettings() async {
-    final p = await _prefs();
-    final raw = p.getString(StorageKeys.settings);
-    if (raw == null) {
-      final def = {
-        'baseReferralUrl': 'https://payvexloan.app/invite?ref=',
-        'customFields': <String>[],
-      };
-      await p.setString(StorageKeys.settings, jsonEncode(def));
-      return def;
-    }
-    return Map<String, dynamic>.from(jsonDecode(raw));
-  }
-
-  static Future<void> saveSettings(Map<String, dynamic> settings) async {
-    final p = await _prefs();
-    await p.setString(StorageKeys.settings, jsonEncode(settings));
-  }
-
-  static Future?> getSession() async {
-    final p = await _prefs();
-    final raw = p.getString(StorageKeys.session);
-    if (raw == null) return null;
-    return Map<String, dynamic>.from(jsonDecode(raw));
-  }
-
-  static Future<void> setSession(Map<String, dynamic>? session) async {
-    final p = await _prefs();
-    if (session == null) {
-      await p.remove(StorageKeys.session);
-    } else {
-      await p.setString(StorageKeys.session, jsonEncode(session));
-    }
-  }
+  return null;
 }
 
 // ==================== ROOT GATE ====================
@@ -147,9 +77,7 @@ class _RootGateScreenState extends State<RootGateScreen> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     if (_session == null) {
       return AuthScreen(onAuthSuccess: _loadSession);
@@ -161,7 +89,7 @@ class _RootGateScreenState extends State<RootGateScreen> {
       });
     }
     return UserDashboardScreen(
-      userPhone: _session!['phone'],
+      userPhone: _session!['phone'].toString(),
       onLogout: () async {
         await AppStore.setSession(null);
         _loadSession();
@@ -183,12 +111,10 @@ class _AuthScreenState extends State<AuthScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
 
-  // Login
   final _loginPhone = TextEditingController();
   final _loginPass = TextEditingController();
   String? _loginError;
 
-  // Register
   final _regName = TextEditingController();
   final _regPhone = TextEditingController();
   final _regPass = TextEditingController();
@@ -224,7 +150,6 @@ class _AuthScreenState extends State<AuthScreen>
       return;
     }
 
-    // Strict Single Admin Login
     if (AdminConfig.isAdminPhone(rawPhone)) {
       if (pass == AdminConfig.pin) {
         await AppStore.setSession({'role': 'admin', 'phone': phone});
@@ -236,13 +161,14 @@ class _AuthScreenState extends State<AuthScreen>
     }
 
     final users = await AppStore.getUsers();
-    final matched = users.cast?>().firstWhere(
-          (u) =>
-              u != null &&
-              AdminConfig.normalize(u['phone'] ?? '') == phone &&
-              u['password'] == pass,
-          orElse: () => null,
-        );
+    Map<String, dynamic>? matched;
+    for (final u in users) {
+      if (AdminConfig.normalize((u['phone'] ?? '').toString()) == phone &&
+          (u['password'] ?? '').toString() == pass) {
+        matched = u;
+        break;
+      }
+    }
 
     if (matched == null) {
       setState(() => _loginError = 'Nambari ya simu au nenosiri si sahihi.');
@@ -272,8 +198,8 @@ class _AuthScreenState extends State<AuthScreen>
     }
 
     final users = await AppStore.getUsers();
-    final exists =
-        users.any((u) => AdminConfig.normalize(u['phone'] ?? '') == phone);
+    final exists = users
+        .any((u) => AdminConfig.normalize((u['phone'] ?? '').toString()) == phone);
     if (exists) {
       setState(() => _regError = 'Akaunti yenye nambari hii tayari ipo.');
       return;
@@ -288,16 +214,15 @@ class _AuthScreenState extends State<AuthScreen>
     final myRefCode =
         'PVX$last4${DateTime.now().millisecondsSinceEpoch % 1000}';
 
-    final newUser = {
+    users.add(<String, dynamic>{
       'fullName': name,
       'phone': phone,
       'password': pass,
       'referredBy': refInput.isEmpty ? null : refInput,
       'myReferralCode': myRefCode,
       'profilePicPath': '',
-    };
+    });
 
-    users.add(newUser);
     await AppStore.saveUsers(users);
     await AppStore.setSession({'role': 'user', 'phone': phone});
     widget.onAuthSuccess();
@@ -342,7 +267,6 @@ class _AuthScreenState extends State<AuthScreen>
                       child: TabBarView(
                         controller: _tabController,
                         children: [
-                          // LOGIN TAB
                           Column(
                             children: [
                               TextField(
@@ -388,8 +312,6 @@ class _AuthScreenState extends State<AuthScreen>
                               ),
                             ],
                           ),
-
-                          // REGISTER TAB
                           SingleChildScrollView(
                             child: Column(
                               children: [
@@ -500,22 +422,19 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
     final apps = await AppStore.getApps();
     final settings = await AppStore.getSettings();
 
-    final user = users.firstWhere((u) => u['phone'] == widget.userPhone);
-    final myCode = user['myReferralCode'] ?? '';
+    final user = _findByField(users, 'phone', widget.userPhone);
+    if (user == null) return;
+    final myCode = (user['myReferralCode'] ?? '').toString();
 
-    final invited = users.where((u) => u['referredBy'] == myCode).toList();
+    final invited =
+        users.where((u) => (u['referredBy'] ?? '').toString() == myCode).toList();
     final approvedRefs = invited.where((inv) {
-      final invApp = apps.cast?>().firstWhere(
-            (a) => a != null && a['userPhone'] == inv['phone'],
-            orElse: () => null,
-          );
+      final invApp =
+          _findByField(apps, 'userPhone', inv['phone']?.toString());
       return invApp != null && invApp['status'] == 'Approved';
     }).length;
 
-    final userApp = apps.cast?>().firstWhere(
-          (a) => a != null && a['userPhone'] == widget.userPhone,
-          orElse: () => null,
-        );
+    final userApp = _findByField(apps, 'userPhone', widget.userPhone);
 
     if (!mounted) return;
     setState(() {
@@ -563,11 +482,12 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
     }
 
     final status =
-        _app == null ? 'Unverified' : (_app!['status'] ?? 'Unverified');
-    final reason = _app?['adminReason'] ?? '';
-    final baseRef = _settings?['baseReferralUrl'] ?? '';
-    final myRefLink = '$baseRef${_user!['myReferralCode']}';
-    final picPath = _user!['profilePicPath'] ?? '';
+        _app == null ? 'Unverified' : (_app!['status'] ?? 'Unverified').toString();
+    final reason = (_app?['adminReason'] ?? '').toString();
+    final baseRef = (_settings?['baseReferralUrl'] ?? '').toString();
+    final myRefLink = '$baseRef${_user!['myReferralCode'] ?? ''}';
+    final picPath = (_user!['profilePicPath'] ?? '').toString();
+    final fullName = (_user!['fullName'] ?? 'User').toString();
 
     Color badgeColor = Colors.grey.shade300;
     Color badgeText = Colors.black87;
@@ -605,7 +525,6 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // Profile & Credit Banner
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
@@ -633,8 +552,9 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                               child: (picPath.isEmpty ||
                                       !File(picPath).existsSync())
                                   ? Text(
-                                      (_user!['fullName'] ?? 'U')[0]
-                                          .toUpperCase(),
+                                      fullName.isNotEmpty
+                                          ? fullName[0].toUpperCase()
+                                          : 'U',
                                       style: const TextStyle(
                                           fontSize: 24,
                                           fontWeight: FontWeight.bold,
@@ -664,14 +584,14 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              _user!['fullName'] ?? '',
+                              fullName,
                               style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 18,
                                   fontWeight: FontWeight.bold),
                             ),
                             Text(
-                              _user!['phone'] ?? '',
+                              (_user!['phone'] ?? '').toString(),
                               style: const TextStyle(
                                   color: Colors.tealAccent, fontSize: 12),
                             ),
@@ -713,10 +633,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                 ],
               ),
             ),
-
-            // Admin Reason / Resubmit Box
-            if (needsResubmit ||
-                (status == 'Approved' && reason.toString().isNotEmpty)) ...[
+            if (needsResubmit || (status == 'Approved' && reason.isNotEmpty)) ...[
               const SizedBox(height: 14),
               Card(
                 color: needsResubmit ? Colors.red.shade50 : Colors.green.shade50,
@@ -741,7 +658,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                                 : Colors.green.shade900),
                       ),
                       const SizedBox(height: 4),
-                      Text(reason.toString().isEmpty
+                      Text(reason.isEmpty
                           ? 'Tafadhali kagua taarifa zako na picha ili zilingane na kitambulisho/benki.'
                           : reason),
                       if (needsResubmit) ...[
@@ -774,10 +691,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                 ),
               ),
             ],
-
             const SizedBox(height: 16),
-
-            // Loan Application Card
             Card(
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16)),
@@ -797,11 +711,10 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           'Benki: ${_app!['bankName']} (${_app!['bankAccount']})'),
                       const SizedBox(height: 10),
                     ] else
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 10),
-                        child: Text(
-                            'Kamilisha hatua 5 za maombi ili kuomba mkopo hadi \$$_creditLimit.'),
+                      Text(
+                        'Kamilisha hatua 5 za maombi ili kuomba mkopo hadi \$$_creditLimit.',
                       ),
+                    const SizedBox(height: 6),
                     SizedBox(
                       width: double.infinity,
                       height: 46,
@@ -842,10 +755,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                 ),
               ),
             ),
-
             const SizedBox(height: 16),
-
-            // Referral Link Card
             Card(
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16)),
@@ -899,7 +809,6 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                 ),
               ),
             ),
-
             const SizedBox(height: 14),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -952,7 +861,6 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
   List<String> _customFieldLabels = [];
   final Map<String, TextEditingController> _customControllers = {};
 
-  // Step 1
   late final TextEditingController _fullName;
   late final TextEditingController _dob;
   String _gender = 'Male';
@@ -962,27 +870,23 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
   late final TextEditingController _city;
   late final TextEditingController _postal;
 
-  // Step 2
   String _employment = 'Employed Full-Time';
   late final TextEditingController _income;
   late final TextEditingController _emergName;
   late final TextEditingController _emergPhone;
   late final TextEditingController _emergRel;
 
-  // Step 3
   late final TextEditingController _amount;
   int _duration = 30;
   late final TextEditingController _purpose;
   late final TextEditingController _bankName;
   late final TextEditingController _bankAccount;
 
-  // Step 4
   String _idType = 'National ID';
   String _idFrontPath = '';
   String _idBackPath = '';
   String _selfiePath = '';
 
-  // Step 5
   late final TextEditingController _pin;
   bool _acceptedTerms = false;
 
@@ -991,45 +895,49 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
     super.initState();
     final e = widget.existingApp;
     _fullName = TextEditingController(
-        text: e?['fullName'] ?? widget.user['fullName'] ?? '');
-    _dob = TextEditingController(text: e?['dob'] ?? '');
-    _gender = e?['gender'] ?? 'Male';
-    _phone =
-        TextEditingController(text: e?['phone'] ?? widget.user['phone'] ?? '');
-    _email = TextEditingController(text: e?['email'] ?? '');
-    _country = TextEditingController(text: e?['country'] ?? 'Kenya');
-    _city = TextEditingController(text: e?['city'] ?? '');
-    _postal = TextEditingController(text: e?['postal'] ?? '');
+        text: (e?['fullName'] ?? widget.user['fullName'] ?? '').toString());
+    _dob = TextEditingController(text: (e?['dob'] ?? '').toString());
+    _gender = (e?['gender'] ?? 'Male').toString();
+    _phone = TextEditingController(
+        text: (e?['phone'] ?? widget.user['phone'] ?? '').toString());
+    _email = TextEditingController(text: (e?['email'] ?? '').toString());
+    _country = TextEditingController(text: (e?['country'] ?? 'Kenya').toString());
+    _city = TextEditingController(text: (e?['city'] ?? '').toString());
+    _postal = TextEditingController(text: (e?['postal'] ?? '').toString());
 
-    _employment = e?['employment'] ?? 'Employed Full-Time';
-    _income = TextEditingController(text: '${e?['income'] ?? ''}');
-    _emergName = TextEditingController(text: e?['emergName'] ?? '');
-    _emergPhone = TextEditingController(text: e?['emergPhone'] ?? '');
-    _emergRel = TextEditingController(text: e?['emergRel'] ?? '');
+    _employment = (e?['employment'] ?? 'Employed Full-Time').toString();
+    _income = TextEditingController(text: (e?['income'] ?? '').toString());
+    _emergName = TextEditingController(text: (e?['emergName'] ?? '').toString());
+    _emergPhone =
+        TextEditingController(text: (e?['emergPhone'] ?? '').toString());
+    _emergRel = TextEditingController(text: (e?['emergRel'] ?? '').toString());
 
-    _amount = TextEditingController(text: '${e?['loanAmount'] ?? ''}');
-    _duration = e?['duration'] ?? 30;
-    _purpose = TextEditingController(text: e?['purpose'] ?? '');
-    _bankName = TextEditingController(text: e?['bankName'] ?? '');
-    _bankAccount = TextEditingController(text: e?['bankAccount'] ?? '');
+    _amount = TextEditingController(text: (e?['loanAmount'] ?? '').toString());
+    _duration = int.tryParse((e?['duration'] ?? '30').toString()) ?? 30;
+    _purpose = TextEditingController(text: (e?['purpose'] ?? '').toString());
+    _bankName = TextEditingController(text: (e?['bankName'] ?? '').toString());
+    _bankAccount =
+        TextEditingController(text: (e?['bankAccount'] ?? '').toString());
 
-    _idType = e?['idType'] ?? 'National ID';
-    _idFrontPath = e?['idFrontPath'] ?? '';
-    _idBackPath = e?['idBackPath'] ?? '';
-    _selfiePath = e?['selfiePath'] ?? '';
+    _idType = (e?['idType'] ?? 'National ID').toString();
+    _idFrontPath = (e?['idFrontPath'] ?? '').toString();
+    _idBackPath = (e?['idBackPath'] ?? '').toString();
+    _selfiePath = (e?['selfiePath'] ?? '').toString();
 
-    _pin = TextEditingController(text: e?['pin'] ?? '');
+    _pin = TextEditingController(text: (e?['pin'] ?? '').toString());
     _loadCustomFields();
   }
 
   Future<void> _loadCustomFields() async {
     final settings = await AppStore.getSettings();
-    final labels = List<String>.from(settings['customFields'] ?? []);
-    final savedAnswers =
-        Map<String, dynamic>.from(widget.existingApp?['customAnswers'] ?? {});
+    final rawFields = (settings['customFields'] as List<dynamic>? ?? []);
+    final labels = rawFields.map((x) => x.toString()).toList();
+    final savedAnswers = widget.existingApp?['customAnswers'] is Map
+        ? Map<String, dynamic>.from(widget.existingApp!['customAnswers'] as Map)
+        : <String, dynamic>{};
     for (final lbl in labels) {
       _customControllers[lbl] =
-          TextEditingController(text: '${savedAnswers[lbl] ?? ''}');
+          TextEditingController(text: (savedAnswers[lbl] ?? '').toString());
     }
     if (!mounted) return;
     setState(() => _customFieldLabels = labels);
@@ -1107,7 +1015,7 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
       customAnswers[lbl] = _customControllers[lbl]?.text.trim() ?? '';
     }
 
-    final appData = {
+    final appData = <String, dynamic>{
       'userPhone': widget.user['phone'],
       'fullName': _fullName.text.trim(),
       'dob': _dob.text.trim(),
@@ -1437,12 +1345,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final apps = await AppStore.getApps();
     final users = await AppStore.getUsers();
     final settings = await AppStore.getSettings();
+    final rawFields = (settings['customFields'] as List<dynamic>? ?? []);
     if (!mounted) return;
     setState(() {
       _apps = apps;
       _users = users;
-      _baseRefController.text = settings['baseReferralUrl'] ?? '';
-      _customFields = List<String>.from(settings['customFields'] ?? []);
+      _baseRefController.text = (settings['baseReferralUrl'] ?? '').toString();
+      _customFields = rawFields.map((x) => x.toString()).toList();
     });
   }
 
@@ -1528,7 +1437,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          // Master Referral URL
           Card(
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -1560,10 +1468,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               ),
             ),
           ),
-
           const SizedBox(height: 12),
-
-          // Custom Extra Form Fields
           Card(
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -1608,26 +1513,24 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               ),
             ),
           ),
-
           const SizedBox(height: 16),
           Text('Maombi Yote (${_apps.length})',
               style:
                   const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-
           ...List.generate(_apps.length, (idx) {
             final a = _apps[idx];
-            final userObj = _users.cast?>().firstWhere(
-                  (u) => u != null && u['phone'] == a['userPhone'],
-                  orElse: () => null,
-                );
-            final profilePath = userObj?['profilePicPath'] ?? '';
-            String selectedStatus = a['status'] ?? 'Waiting for approval';
+            final userObj =
+                _findByField(_users, 'phone', a['userPhone']?.toString());
+            final profilePath = (userObj?['profilePicPath'] ?? '').toString();
+            String selectedStatus =
+                (a['status'] ?? 'Waiting for approval').toString();
             final reasonCtrl =
-                TextEditingController(text: a['adminReason'] ?? '');
+                TextEditingController(text: (a['adminReason'] ?? '').toString());
 
-            final customMap =
-                Map<String, dynamic>.from(a['customAnswers'] ?? {});
+            final customMap = a['customAnswers'] is Map
+                ? Map<String, dynamic>.from(a['customAnswers'] as Map)
+                : <String, dynamic>{};
 
             return StatefulBuilder(builder: (ctx, setCardState) {
               return Card(
@@ -1657,7 +1560,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(a['fullName'] ?? '',
+                                Text((a['fullName'] ?? '').toString(),
                                     style: const TextStyle(
                                         fontWeight: FontWeight.bold,
                                         fontSize: 15)),
@@ -1666,7 +1569,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                               ],
                             ),
                           ),
-                          Chip(label: Text(a['status'] ?? '')),
+                          Chip(label: Text((a['status'] ?? '').toString())),
                         ],
                       ),
                       const Divider(),
@@ -1691,16 +1594,19 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       Row(
                         children: [
                           Expanded(
-                              child:
-                                  _adminImg(a['idFrontPath'] ?? '', 'ID Front')),
+                              child: _adminImg(
+                                  (a['idFrontPath'] ?? '').toString(),
+                                  'ID Front')),
                           const SizedBox(width: 8),
                           Expanded(
-                              child:
-                                  _adminImg(a['idBackPath'] ?? '', 'ID Back')),
+                              child: _adminImg(
+                                  (a['idBackPath'] ?? '').toString(),
+                                  'ID Back')),
                           const SizedBox(width: 8),
                           Expanded(
-                              child:
-                                  _adminImg(a['selfiePath'] ?? '', 'Selfie')),
+                              child: _adminImg(
+                                  (a['selfiePath'] ?? '').toString(),
+                                  'Selfie')),
                         ],
                       ),
                       const SizedBox(height: 12),
