@@ -149,7 +149,6 @@ class _RootGateScreenState extends State<RootGateScreen> {
 
   Future<void> _initSession() async {
     final s = await loadSessionData();
-    if (!mounted) return;
     setState(() {
       _session = s;
       _loading = false;
@@ -522,7 +521,6 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
       }
     }
 
-    if (!mounted) return;
     setState(() {
       _user = me;
       _app = myApp;
@@ -545,7 +543,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
       }
     }
     await saveUsersList(users);
-    _refresh();
+    await _refresh();
   }
 
   void _openInfoDialog(String title, String body) {
@@ -759,7 +757,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                                 ),
                               ),
                             );
-                            _refresh();
+                            await _refresh();
                           },
                           icon: const Icon(Icons.refresh),
                           label: const Text('Resubmit & Edit Application'),
@@ -816,7 +814,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                                     ),
                                   ),
                                 );
-                                _refresh();
+                                await _refresh();
                               }
                             : null,
                         style: ElevatedButton.styleFrom(
@@ -1021,7 +1019,6 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
     for (final l in labels) {
       _extraCtrls[l] = TextEditingController(text: (saved[l] ?? '').toString());
     }
-    if (!mounted) return;
     setState(() => _extraLabels = labels);
   }
 
@@ -1090,6 +1087,9 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
       return;
     }
 
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
     final answers = <String, String>{};
     for (final l in _extraLabels) {
       answers[l] = _extraCtrls[l]?.text.trim() ?? '';
@@ -1139,9 +1139,10 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
     if (!replaced) apps.add(payload);
     await saveAppsList(apps);
 
-    if (!mounted) return;
-    _msg('Ombi limetumwa! Hali: Waiting for approval.');
-    Navigator.pop(context);
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Ombi limetumwa! Hali: Waiting for approval.')),
+    );
+    navigator.pop();
   }
 
   Widget _photoBox(String label, String path, VoidCallback onTap) {
@@ -1429,7 +1430,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final users = await loadUsersList();
     final settings = await loadAppSettings();
     final raw = (settings['customFields'] as List<dynamic>? ?? []);
-    if (!mounted) return;
     setState(() {
       _apps = apps;
       _users = users;
@@ -1439,12 +1439,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Future<void> _saveRef() async {
+    final messenger = ScaffoldMessenger.of(context);
     final s = await loadAppSettings();
     s['baseReferralUrl'] = _refCtrl.text.trim();
     await saveAppSettings(s);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Kiungo kikuu cha rufaa kimehifadhiwa.')));
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Kiungo kikuu cha rufaa kimehifadhiwa.')),
+    );
   }
 
   Future<void> _addField() async {
@@ -1467,11 +1468,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Future<void> _decide(int idx, String status, String reason) async {
+    final messenger = ScaffoldMessenger.of(context);
     _apps[idx]['status'] = status;
     _apps[idx]['adminReason'] = reason;
     await saveAppsList(_apps);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    messenger.showSnackBar(
       SnackBar(content: Text('Hali imebadilishwa kuwa: $status')),
     );
     setState(() {});
