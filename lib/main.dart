@@ -137,6 +137,7 @@ class _RootGateScreenState extends State<RootGateScreen> {
 
   Future<void> _loadSession() async {
     final s = await AppStore.getSession();
+    if (!mounted) return;
     setState(() {
       _session = s;
       _loading = false;
@@ -200,6 +201,18 @@ class _AuthScreenState extends State<AuthScreen>
     _tabController = TabController(length: 2, vsync: this);
   }
 
+  @override
+  void dispose() {
+    _tabController.dispose();
+    _loginPhone.dispose();
+    _loginPass.dispose();
+    _regName.dispose();
+    _regPhone.dispose();
+    _regPass.dispose();
+    _regRef.dispose();
+    super.dispose();
+  }
+
   Future<void> _handleLogin() async {
     setState(() => _loginError = null);
     final rawPhone = _loginPhone.text.trim();
@@ -225,7 +238,8 @@ class _AuthScreenState extends State<AuthScreen>
     final users = await AppStore.getUsers();
     final matched = users.cast?>().firstWhere(
           (u) =>
-              AdminConfig.normalize(u!['phone'] ?? '') == phone &&
+              u != null &&
+              AdminConfig.normalize(u['phone'] ?? '') == phone &&
               u['password'] == pass,
           orElse: () => null,
         );
@@ -324,7 +338,7 @@ class _AuthScreenState extends State<AuthScreen>
                     ),
                     const SizedBox(height: 18),
                     SizedBox(
-                      height: 360,
+                      height: 365,
                       child: TabBarView(
                         controller: _tabController,
                         children: [
@@ -492,17 +506,18 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
     final invited = users.where((u) => u['referredBy'] == myCode).toList();
     final approvedRefs = invited.where((inv) {
       final invApp = apps.cast?>().firstWhere(
-            (a) => a!['userPhone'] == inv['phone'],
+            (a) => a != null && a['userPhone'] == inv['phone'],
             orElse: () => null,
           );
       return invApp != null && invApp['status'] == 'Approved';
     }).length;
 
     final userApp = apps.cast?>().firstWhere(
-          (a) => a!['userPhone'] == widget.userPhone,
+          (a) => a != null && a['userPhone'] == widget.userPhone,
           orElse: () => null,
         );
 
+    if (!mounted) return;
     setState(() {
       _user = user;
       _app = userApp;
@@ -547,7 +562,8 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
-    final status = _app == null ? 'Unverified' : (_app!['status'] ?? 'Unverified');
+    final status =
+        _app == null ? 'Unverified' : (_app!['status'] ?? 'Unverified');
     final reason = _app?['adminReason'] ?? '';
     final baseRef = _settings?['baseReferralUrl'] ?? '';
     final myRefLink = '$baseRef${_user!['myReferralCode']}';
@@ -609,7 +625,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           children: [
                             CircleAvatar(
                               radius: 34,
-                              backgroundColor: Colors.emerald,
+                              backgroundColor: Colors.green,
                               backgroundImage: (picPath.isNotEmpty &&
                                       File(picPath).existsSync())
                                   ? FileImage(File(picPath))
@@ -775,8 +791,10 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                             fontSize: 16, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 6),
                     if (_app != null) ...[
-                      Text('Kiasi: \$${_app!['loanAmount']} | Muda: ${_app!['duration']} siku'),
-                      Text('Benki: ${_app!['bankName']} (${_app!['bankAccount']})'),
+                      Text(
+                          'Kiasi: \$${_app!['loanAmount']} | Muda: ${_app!['duration']} siku'),
+                      Text(
+                          'Benki: ${_app!['bankName']} (${_app!['bankAccount']})'),
                       const SizedBox(height: 10),
                     ] else
                       const Padding(
@@ -972,8 +990,8 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
   void initState() {
     super.initState();
     final e = widget.existingApp;
-    _fullName =
-        TextEditingController(text: e?['fullName'] ?? widget.user['fullName'] ?? '');
+    _fullName = TextEditingController(
+        text: e?['fullName'] ?? widget.user['fullName'] ?? '');
     _dob = TextEditingController(text: e?['dob'] ?? '');
     _gender = e?['gender'] ?? 'Male';
     _phone =
@@ -1013,6 +1031,7 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
       _customControllers[lbl] =
           TextEditingController(text: '${savedAnswers[lbl] ?? ''}');
     }
+    if (!mounted) return;
     setState(() => _customFieldLabels = labels);
   }
 
@@ -1240,7 +1259,8 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
                   const InputDecoration(labelText: 'Hali ya Ajira / Biashara *'),
               items: const [
                 DropdownMenuItem(
-                    value: 'Employed Full-Time', child: Text('Employed Full-Time')),
+                    value: 'Employed Full-Time',
+                    child: Text('Employed Full-Time')),
                 DropdownMenuItem(
                     value: 'Self-Employed / Business',
                     child: Text('Self-Employed / Business')),
@@ -1253,19 +1273,19 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
             TextField(
                 controller: _income,
                 keyboardType: TextInputType.number,
-                decoration:
-                    const InputDecoration(labelText: 'Kipato cha Kila Mwezi (\$) *')),
+                decoration: const InputDecoration(
+                    labelText: 'Kipato cha Kila Mwezi (\$) *')),
             const SizedBox(height: 10),
             TextField(
                 controller: _emergName,
-                decoration:
-                    const InputDecoration(labelText: 'Jina la Mtu wa Dharura *')),
+                decoration: const InputDecoration(
+                    labelText: 'Jina la Mtu wa Dharura *')),
             const SizedBox(height: 10),
             TextField(
                 controller: _emergPhone,
                 keyboardType: TextInputType.phone,
-                decoration:
-                    const InputDecoration(labelText: 'Simu ya Mtu wa Dharura *')),
+                decoration: const InputDecoration(
+                    labelText: 'Simu ya Mtu wa Dharura *')),
             const SizedBox(height: 10),
             TextField(
                 controller: _emergRel,
@@ -1311,7 +1331,8 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
               decoration:
                   const InputDecoration(labelText: 'Aina ya Kitambulisho *'),
               items: const [
-                DropdownMenuItem(value: 'National ID', child: Text('National ID')),
+                DropdownMenuItem(
+                    value: 'National ID', child: Text('National ID')),
                 DropdownMenuItem(value: 'Passport', child: Text('Passport')),
                 DropdownMenuItem(
                     value: 'Driver License', child: Text('Driver License')),
@@ -1416,6 +1437,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final apps = await AppStore.getApps();
     final users = await AppStore.getUsers();
     final settings = await AppStore.getSettings();
+    if (!mounted) return;
     setState(() {
       _apps = apps;
       _users = users;
@@ -1468,7 +1490,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final exists = path.isNotEmpty && File(path).existsSync();
     return Column(
       children: [
-        Text(label, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+        Text(label,
+            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
         const SizedBox(height: 4),
         Container(
           height: 85,
@@ -1482,7 +1505,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   borderRadius: BorderRadius.circular(8),
                   child: Image.file(File(path), fit: BoxFit.cover),
                 )
-              : const Center(child: Text('No Image', style: TextStyle(fontSize: 10))),
+              : const Center(
+                  child: Text('No Image', style: TextStyle(fontSize: 10))),
         ),
       ],
     );
@@ -1506,7 +1530,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         children: [
           // Master Referral URL
           Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             child: Padding(
               padding: const EdgeInsets.all(14),
               child: Column(
@@ -1540,7 +1565,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
           // Custom Extra Form Fields
           Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             child: Padding(
               padding: const EdgeInsets.all(14),
               child: Column(
@@ -1592,7 +1618,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           ...List.generate(_apps.length, (idx) {
             final a = _apps[idx];
             final userObj = _users.cast?>().firstWhere(
-                  (u) => u!['phone'] == a['userPhone'],
+                  (u) => u != null && u['phone'] == a['userPhone'],
                   orElse: () => null,
                 );
             final profilePath = userObj?['profilePicPath'] ?? '';
@@ -1644,11 +1670,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         ],
                       ),
                       const Divider(),
-                      Text('DOB: ${a['dob']} (${a['gender']}) • ${a['city']}, ${a['country']} (${a['postal']})'),
-                      Text('Kazi: ${a['employment']} • Kipato: \$${a['income']}'),
-                      Text('Dharura: ${a['emergName']} (${a['emergRel']}) - ${a['emergPhone']}'),
-                      Text('Mkopo: \$${a['loanAmount']} (${a['duration']} days) • ${a['purpose']}'),
-                      Text('Benki: ${a['bankName']} • Akaunti: ${a['bankAccount']}'),
+                      Text(
+                          'DOB: ${a['dob']} (${a['gender']}) • ${a['city']}, ${a['country']} (${a['postal']})'),
+                      Text(
+                          'Kazi: ${a['employment']} • Kipato: \$${a['income']}'),
+                      Text(
+                          'Dharura: ${a['emergName']} (${a['emergRel']}) - ${a['emergPhone']}'),
+                      Text(
+                          'Mkopo: \$${a['loanAmount']} (${a['duration']} days) • ${a['purpose']}'),
+                      Text(
+                          'Benki: ${a['bankName']} • Akaunti: ${a['bankAccount']}'),
                       Text('PIN ya Mwombaji: ${a['pin']} • ID: ${a['idType']}'),
                       if (customMap.isNotEmpty) ...[
                         const SizedBox(height: 6),
@@ -1660,8 +1691,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       Row(
                         children: [
                           Expanded(
-                              child: _adminImg(
-                                  a['idFrontPath'] ?? '', 'ID Front')),
+                              child:
+                                  _adminImg(a['idFrontPath'] ?? '', 'ID Front')),
                           const SizedBox(width: 8),
                           Expanded(
                               child:
