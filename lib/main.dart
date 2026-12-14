@@ -35,19 +35,20 @@ class PayvexLoanApp extends StatelessWidget {
   }
 }
 
-Map<String, dynamic>? _findByField(
+Map<String, dynamic>? findRecord(
   List> items,
-  String key,
-  String? value,
+  String field,
+  String? target,
 ) {
-  if (value == null) return null;
-  for (final item in items) {
-    if (item[key]?.toString() == value) return item;
+  if (target == null) return null;
+  for (final row in items) {
+    if (row[field]?.toString() == target) {
+      return row;
+    }
   }
   return null;
 }
 
-// ==================== ROOT GATE ====================
 class RootGateScreen extends StatefulWidget {
   const RootGateScreen({super.key});
 
@@ -83,10 +84,12 @@ class _RootGateScreenState extends State<RootGateScreen> {
       return AuthScreen(onAuthSuccess: _loadSession);
     }
     if (_session!['role'] == 'admin') {
-      return AdminDashboardScreen(onLogout: () async {
-        await AppStore.setSession(null);
-        _loadSession();
-      });
+      return AdminDashboardScreen(
+        onLogout: () async {
+          await AppStore.setSession(null);
+          _loadSession();
+        },
+      );
     }
     return UserDashboardScreen(
       userPhone: _session!['phone'].toString(),
@@ -198,8 +201,9 @@ class _AuthScreenState extends State<AuthScreen>
     }
 
     final users = await AppStore.getUsers();
-    final exists = users
-        .any((u) => AdminConfig.normalize((u['phone'] ?? '').toString()) == phone);
+    final exists = users.any(
+      (u) => AdminConfig.normalize((u['phone'] ?? '').toString()) == phone,
+    );
     if (exists) {
       setState(() => _regError = 'Akaunti yenye nambari hii tayari ipo.');
       return;
@@ -422,19 +426,23 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
     final apps = await AppStore.getApps();
     final settings = await AppStore.getSettings();
 
-    final user = _findByField(users, 'phone', widget.userPhone);
+    final user = findRecord(users, 'phone', widget.userPhone);
     if (user == null) return;
     final myCode = (user['myReferralCode'] ?? '').toString();
 
-    final invited =
-        users.where((u) => (u['referredBy'] ?? '').toString() == myCode).toList();
-    final approvedRefs = invited.where((inv) {
-      final invApp =
-          _findByField(apps, 'userPhone', inv['phone']?.toString());
-      return invApp != null && invApp['status'] == 'Approved';
-    }).length;
+    final invited = users
+        .where((u) => (u['referredBy'] ?? '').toString() == myCode)
+        .toList();
+    int approvedRefs = 0;
+    for (final inv in invited) {
+      final invApp = findRecord(apps, 'userPhone', inv['phone']?.toString());
+      if (invApp != null && invApp['status'] == 'Approved') {
+        approvedRefs++;
+      }
+    }
 
-    final userApp = _findByField(apps, 'userPhone', widget.userPhone);
+    final userApp = findRecord(apps, 'userPhone', widget.userPhone);
+    final int nextLimit = 500 + (approvedRefs * 100);
 
     if (!mounted) return;
     setState(() {
@@ -442,7 +450,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
       _app = userApp;
       _settings = settings;
       _approvedReferralsCount = approvedRefs;
-      _creditLimit = 500 + (approvedRefs * 100);
+      _creditLimit = nextLimit;
     });
   }
 
@@ -469,7 +477,9 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
         content: SingleChildScrollView(child: Text(content)),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context), child: const Text('Funga')),
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Funga'),
+          ),
         ],
       ),
     );
@@ -710,11 +720,12 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                       Text(
                           'Benki: ${_app!['bankName']} (${_app!['bankAccount']})'),
                       const SizedBox(height: 10),
-                    ] else
+                    ] else ...[
                       Text(
                         'Kamilisha hatua 5 za maombi ili kuomba mkopo hadi \$$_creditLimit.',
                       ),
-                    const SizedBox(height: 6),
+                      const SizedBox(height: 10),
+                    ],
                     SizedBox(
                       width: double.infinity,
                       height: 46,
@@ -1129,7 +1140,7 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
                     labelText: 'Tarehe ya Kuzaliwa (YYYY-MM-DD) *')),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
-              value: _gender,
+              initialValue: _gender,
               decoration: const InputDecoration(labelText: 'Jinsia *'),
               items: const [
                 DropdownMenuItem(value: 'Male', child: Text('Male')),
@@ -1162,7 +1173,7 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
                 decoration: const InputDecoration(labelText: 'Msimbo wa Posta')),
           ] else if (_step == 1) ...[
             DropdownButtonFormField<String>(
-              value: _employment,
+              initialValue: _employment,
               decoration:
                   const InputDecoration(labelText: 'Hali ya Ajira / Biashara *'),
               items: const [
@@ -1208,7 +1219,7 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
             ),
             const SizedBox(height: 10),
             DropdownButtonFormField<int>(
-              value: _duration,
+              initialValue: _duration,
               decoration:
                   const InputDecoration(labelText: 'Muda wa Mkopo (Siku) *'),
               items: const [
@@ -1235,7 +1246,7 @@ class _FiveStepLoanFormScreenState extends State<FiveStepLoanFormScreen> {
                     labelText: 'Nambari ya Akaunti ya Benki *')),
           ] else if (_step == 3) ...[
             DropdownButtonFormField<String>(
-              value: _idType,
+              initialValue: _idType,
               decoration:
                   const InputDecoration(labelText: 'Aina ya Kitambulisho *'),
               items: const [
@@ -1521,7 +1532,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           ...List.generate(_apps.length, (idx) {
             final a = _apps[idx];
             final userObj =
-                _findByField(_users, 'phone', a['userPhone']?.toString());
+                findRecord(_users, 'phone', a['userPhone']?.toString());
             final profilePath = (userObj?['profilePicPath'] ?? '').toString();
             String selectedStatus =
                 (a['status'] ?? 'Waiting for approval').toString();
@@ -1611,7 +1622,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       ),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
-                        value: selectedStatus,
+                        initialValue: selectedStatus,
                         decoration: const InputDecoration(
                             isDense: true, labelText: 'Weka Hali'),
                         items: const [
