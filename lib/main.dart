@@ -167,7 +167,7 @@ class _RootGateScreenState extends State<RootGateScreen> {
       return AdminDashboardScreen(
         onLogout: () async {
           await writeSessionData(null);
-          _initSession();
+          await _initSession();
         },
       );
     }
@@ -175,14 +175,14 @@ class _RootGateScreenState extends State<RootGateScreen> {
       userPhone: (_session!['phone'] ?? '').toString(),
       onLogout: () async {
         await writeSessionData(null);
-        _initSession();
+        await _initSession();
       },
     );
   }
 }
 
 class AuthScreen extends StatefulWidget {
-  final VoidCallback onSuccess;
+  final Future<void> Function() onSuccess;
   const AuthScreen({super.key, required this.onSuccess});
 
   @override
@@ -233,7 +233,7 @@ class _AuthScreenState extends State<AuthScreen>
     if (isAdminPhone(raw)) {
       if (pw == kAdminPin) {
         await writeSessionData({'role': 'admin', 'phone': ph});
-        widget.onSuccess();
+        await widget.onSuccess();
       } else {
         setState(() => _loginErr = 'PIN ya msimamizi si sahihi.');
       }
@@ -253,7 +253,7 @@ class _AuthScreenState extends State<AuthScreen>
       return;
     }
     await writeSessionData({'role': 'user', 'phone': found['phone']});
-    widget.onSuccess();
+    await widget.onSuccess();
   }
 
   Future<void> _register() async {
@@ -293,7 +293,7 @@ class _AuthScreenState extends State<AuthScreen>
     });
     await saveUsersList(users);
     await writeSessionData({'role': 'user', 'phone': ph});
-    widget.onSuccess();
+    await widget.onSuccess();
   }
 
   @override
@@ -460,7 +460,7 @@ class _AuthScreenState extends State<AuthScreen>
 
 class UserDashboardScreen extends StatefulWidget {
   final String userPhone;
-  final VoidCallback onLogout;
+  final Future<void> Function() onLogout;
   const UserDashboardScreen({
     super.key,
     required this.userPhone,
@@ -1405,7 +1405,7 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
 }
 
 class AdminDashboardScreen extends StatefulWidget {
-  final VoidCallback onLogout;
+  final Future<void> Function() onLogout;
   const AdminDashboardScreen({super.key, required this.onLogout});
 
   @override
