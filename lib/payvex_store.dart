@@ -6,9 +6,14 @@ class AdminConfig {
   static const List<String> phones = ['0794363801', '0794 363801'];
   static const String pin = '3690';
 
-  static String normalize(String p) => p.replaceAll(RegExp(r'\s+'), '').trim();
-  static bool isAdminPhone(String p) =>
-      phones.map(normalize).contains(normalize(p));
+  static String normalize(String p) {
+    return p.replaceAll(RegExp(r'\s+'), '').trim();
+  }
+
+  static bool isAdminPhone(String p) {
+    final clean = normalize(p);
+    return phones.any((x) => normalize(x) == clean);
+  }
 }
 
 class StorageKeys {
@@ -19,14 +24,18 @@ class StorageKeys {
 }
 
 class AppStore {
-  static Future<SharedPreferences> _prefs() => SharedPreferences.getInstance();
+  static Future<SharedPreferences> _prefs() {
+    return SharedPreferences.getInstance();
+  }
 
   static Future<List>> getUsers() async {
     final p = await _prefs();
     final raw = p.getString(StorageKeys.users);
-    if (raw == null) return [];
+    if (raw == null || raw.isEmpty) return [];
     final decoded = jsonDecode(raw) as List<dynamic>;
-    return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return decoded
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
   }
 
   static Future<void> saveUsers(List> users) async {
@@ -37,9 +46,11 @@ class AppStore {
   static Future<List>> getApps() async {
     final p = await _prefs();
     final raw = p.getString(StorageKeys.apps);
-    if (raw == null) return [];
+    if (raw == null || raw.isEmpty) return [];
     final decoded = jsonDecode(raw) as List<dynamic>;
-    return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return decoded
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
   }
 
   static Future<void> saveApps(List> apps) async {
@@ -50,7 +61,7 @@ class AppStore {
   static Future> getSettings() async {
     final p = await _prefs();
     final raw = p.getString(StorageKeys.settings);
-    if (raw == null) {
+    if (raw == null || raw.isEmpty) {
       final def = <String, dynamic>{
         'baseReferralUrl': 'https://payvexloan.app/invite?ref=',
         'customFields': <String>[],
@@ -69,7 +80,7 @@ class AppStore {
   static Future?> getSession() async {
     final p = await _prefs();
     final raw = p.getString(StorageKeys.session);
-    if (raw == null) return null;
+    if (raw == null || raw.isEmpty) return null;
     return Map<String, dynamic>.from(jsonDecode(raw) as Map);
   }
 
